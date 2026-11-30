@@ -1,3 +1,4 @@
+import { PRESET_AVATARS, presetAvatar, presetSvg, canonicalPreset } from "./preset-avatars.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { decodePointer, npubEncode, verifyEvent } from "applesauce-core/helpers";
 import { type Config, loadConfig, npubToHex } from "./config.ts";
@@ -220,9 +221,10 @@ export async function createApp(opts: AppOptions = {}) {
     if (s.length > max) throw new HttpError(400, `${label} must be ${max} characters or fewer`);
     return s;
   };
-  const cleanImage = (v: unknown, label: string) => {
+  const cleanImage = (v: unknown, label: string, allowPreset = false) => {
     const s = String(v ?? "").trim();
     if (!s) return "";
+    if (allowPreset) { const preset = canonicalPreset(s); if (preset) return preset; }
     if (/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s)) {
       if (s.length > 120_000) throw new HttpError(400, `${label} image is too large (max ~90KB)`);
       return s;
@@ -338,7 +340,7 @@ export async function createApp(opts: AppOptions = {}) {
         const b = await body(req);
         const name = cleanName(b.agent_name, "Chief of Staff name", 60, true);
         const role = cleanName(b.agent_role, "Role", 200);
-        const avatar = cleanImage(b.agent_avatar, "Chief of Staff avatar");
+        const avatar = cleanImage(b.agent_avatar, "Chief of Staff avatar", true);
         const hasKey = b.agent_npub !== undefined || b.encrypted_agent_nsec !== undefined;
         let npub = s.user.agent_npub, enc = s.user.encrypted_agent_nsec, scheme = s.user.agent_encryption_scheme;
         if (hasKey) {
@@ -624,6 +626,8 @@ export async function createApp(opts: AppOptions = {}) {
   }
 
   async function staticFile(url: URL): Promise<Response> {
+    const glyph = PRESET_AVATARS.find(g => presetAvatar(g) === url.pathname);
+    if (glyph) return new Response(presetSvg(glyph), { headers: { "content-type": "image/svg+xml", "x-content-type-options": "nosniff", "cache-control": "public, max-age=86400" } });
     const p = url.pathname === "/" ? "/index.html" : decodeURIComponent(url.pathname);
     if (p.includes("..") || p.split("/").some((seg) => seg.startsWith(".") && seg !== "")) return new Response("Not found", { status: 404 });
     const file = Bun.file(config.publicDir + p);

@@ -260,3 +260,41 @@ test("explicit extension login supports matching identity and rejects changed or
     } finally { sk.fill(0); other.fill(0); }
   });
 }, 30000);
+
+
+test("every default avatar saves against server validation and reopens without changing identity or paid enrolment", async () => {
+  await fixture(async (page, origin) => {
+    await signup(page, origin);
+    const before = await accountData(page, "/api/me");
+    const enrolments = await accountData(page, "/api/me/enrolments");
+    let identity: any;
+    for (let i = 0; i < 6; i++) {
+      await page.locator("#cos-start").click();
+      await page.locator("#cos-next").click();
+      await page.locator("[data-preset]").nth(i).click();
+      const avatar = await page.locator("#cos-preview").getAttribute("src");
+      await page.locator("#cos-next").click();
+      await page.locator("#cos-publish").uncheck();
+      if (i === 0) await page.locator("#cos-password").fill("correct horse");
+      const response = page.waitForResponse(r => r.url().endsWith("/api/account/chief-of-staff") && r.request().method() === "POST");
+      await page.locator("#cos-next").click();
+      const saved = await response;
+      expect({ status: saved.status(), body: await saved.json() }).toMatchObject({ status: 200 });
+      await page.locator('[data-pane="4"]').waitFor({ state: "visible" });
+      const { chiefOfStaff } = await accountData(page, "/api/account/chief-of-staff");
+      const { agent_avatar, ...key } = chiefOfStaff;
+      if (!identity) identity = key;
+      expect(key).toEqual(identity);
+      expect(agent_avatar).toBe(avatar);
+      await page.reload();
+      await page.locator("#backup-box").waitFor({ state: "visible" });
+      expect(await page.locator("#cos-preview").getAttribute("src")).toBe(avatar);
+      expect(await page.locator("#cos-preview").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+      expect((await accountData(page, "/api/me")).user.npub).toBe(before.user.npub);
+      expect(await accountData(page, "/api/me/enrolments")).toEqual(enrolments);
+    }
+    await assertAgentRecovery(page);
+    expect(await page.evaluate(() => (window as any).extensionCalls)).toEqual([]);
+    expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+  });
+}, 30000);

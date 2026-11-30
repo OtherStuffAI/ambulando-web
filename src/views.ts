@@ -1,3 +1,5 @@
+import { PRESET_AVATARS, presetAvatar, canonicalPreset } from "./preset-avatars.ts";
+export { presetAvatar } from "./preset-avatars.ts";
 export interface PageCtx {
   user: {
     npub: string; displayName: string; avatarUrl: string; agentName: string; agentNpub: string; agentAvatar: string; agentRole: string; hasAgentKey: boolean;
@@ -130,12 +132,6 @@ export function loginPage() {
 <p class="muted small">New here? <a href="/courses">Browse courses</a> and enrol to create your account.</p></div></section>`;
 }
 
-const PRESET_AVATARS = ["◐", "◑", "◒", "◓", "✦", "❖"];
-
-export function presetAvatar(glyph: string) {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b4a9e"/><stop offset="1" stop-color="#e67e50"/></linearGradient></defs><rect width="96" height="96" rx="48" fill="url(#g)"/><text x="48" y="64" font-size="46" text-anchor="middle" fill="#fff" font-family="sans-serif">${glyph}</text></svg>`;
-  return "data:image/svg+xml;base64," + Buffer.from(svg).toString("base64");
-}
 
 function cosCard(u: NonNullable<PageCtx["user"]>) {
   const avatar = u.agentAvatar ? `<img class="cos-avatar" src="${esc(u.agentAvatar)}" alt="" width="72" height="72">` : `<span class="cos-avatar cos-avatar-empty" aria-hidden="true">${esc((u.agentName || "?").slice(0, 1).toUpperCase())}</span>`;
@@ -167,7 +163,7 @@ export function accountPage(user: PageCtx["user"], authMethod = "password") {
 <label>Role or focus (optional)<input id="cos-role" maxlength="200" placeholder="e.g. Keeps my week and my inbox in order" value="${esc(user.agentRole)}" autocomplete="off"></label></div>
 <div class="wizard-pane" data-pane="2" hidden><h3>Pick a picture</h3><p class="muted">Choose a preset, paste an image URL, or upload a small image.</p>
 <div class="presets">${presets}</div>
-<label>Image URL<input id="cos-avatar-url" maxlength="500" inputmode="url" placeholder="https://…" value="${user.agentAvatar.startsWith("data:") ? "" : esc(user.agentAvatar)}"></label>
+<label>Image URL<input id="cos-avatar-url" maxlength="500" inputmode="url" placeholder="https://…" value="${(user.agentAvatar.startsWith("data:") || !!canonicalPreset(user.agentAvatar)) ? "" : esc(user.agentAvatar)}"></label>
 <label>Or upload (PNG/JPEG/WebP, small)<input id="cos-avatar-file" type="file" accept="image/png,image/jpeg,image/webp"></label>
 <div class="avatar-preview"><img id="cos-preview" alt="Avatar preview" width="96" height="96" ${user.agentAvatar ? `src="${esc(user.agentAvatar)}"` : "hidden"}></div></div>
 <div class="wizard-pane" data-pane="3" hidden><h3>Generate and encrypt its identity</h3><p class="muted">We create a separate Nostr keypair for your Chief of Staff in this browser. Its private key is encrypted to <em>your</em> Nostr key with NIP-44 before anything is saved. The server only ever stores ciphertext.</p>

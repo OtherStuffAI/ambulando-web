@@ -1,3 +1,4 @@
+import { PRESET_AVATARS, presetAvatar, presetSvg } from "../src/preset-avatars.ts";
 import { describe, expect, test } from "bun:test";
 import { generateSecretKey } from "applesauce-core/helpers/keys";
 import { PrivateKeySigner } from "applesauce-signers";
@@ -23,7 +24,7 @@ describe("health, static and pages", () => {
     const { anon } = await setup();
     const r = await anon().get("/health");
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.11.30.1" });
+    expect(await r.json()).toEqual({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.11.30.2" });
   });
   test("landing page, brand assets and nav links", async () => {
     const { anon } = await setup();
@@ -535,6 +536,30 @@ describe("profile and Chief of Staff API", () => {
     expect(dump).not.toContain(Buffer.from(agent.sk).toString("hex"));
     expect(dump).toContain(enc.encrypted_agent_nsec);
     expect((nip19Decode(npub) as any).data).toBe(pubOf(sk));
+  });
+
+  test("bounded presets and exact legacy images save; arbitrary SVG, unsafe URLs and oversized images fail", async () => {
+    const { c } = await member();
+    for (const glyph of PRESET_AVATARS) {
+      const path = presetAvatar(glyph);
+      const asset = await c.get(path);
+      expect(asset.status).toBe(200);
+      expect(asset.headers.get("content-type")).toBe("image/svg+xml");
+      expect(await asset.text()).toBe(presetSvg(glyph));
+      for (const value of [path, "data:image/svg+xml;base64," + Buffer.from(presetSvg(glyph)).toString("base64")]) {
+        const response = await c.post("/api/account/chief-of-staff", { agent_name: "Atlas", agent_avatar: value });
+        expect(response.status).toBe(200);
+        expect(((await response.json()) as any).chiefOfStaff.agent_avatar).toBe(path);
+        expect(((await (await c.get("/api/account/chief-of-staff")).json()) as any).chiefOfStaff.agent_avatar).toBe(path);
+      }
+    }
+    for (const value of ["/assets/avatars/preset-7.svg", "/assets/avatars/preset-1.svg?x=1", "//evil.test/a.svg", "javascript:alert(1)", "data:image/svg+xml;base64," + Buffer.from('<svg onload="alert(1)"/>').toString("base64"), "https://img.test/" + "a".repeat(500), "data:image/png;base64," + "A".repeat(120000)]) {
+      expect((await c.post("/api/account/chief-of-staff", { agent_name: "Atlas", agent_avatar: value })).status).toBe(400);
+    }
+    for (const value of ["", "https://img.test/avatar.png", "http://img.test/avatar.jpg", "data:image/png;base64,iVBORw0KGgo="]) {
+      expect((await c.post("/api/account/chief-of-staff", { agent_name: "Atlas", agent_avatar: value })).status).toBe(200);
+    }
+    expect((await c.get("/assets/avatars/preset-7.svg")).status).toBe(404);
   });
 
   test("rejects plaintext or malformed agent keys and bad schemes", async () => {
