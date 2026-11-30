@@ -24,7 +24,7 @@ describe("health, static and pages", () => {
     const { anon } = await setup();
     const r = await anon().get("/health");
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.11.30.2" });
+    expect(await r.json()).toEqual({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.11.30.3" });
   });
   test("landing page, brand assets and nav links", async () => {
     const { anon } = await setup();
@@ -550,11 +550,14 @@ describe("profile and Chief of Staff API", () => {
         const response = await c.post("/api/account/chief-of-staff", { agent_name: "Atlas", agent_avatar: value });
         expect(response.status).toBe(200);
         expect(((await response.json()) as any).chiefOfStaff.agent_avatar).toBe(path);
+        expect((await c.patch("/api/me", { avatarUrl: value })).status).toBe(200);
+        expect(((await (await c.get("/api/me")).json()) as any).user.avatarUrl).toBe(path);
         expect(((await (await c.get("/api/account/chief-of-staff")).json()) as any).chiefOfStaff.agent_avatar).toBe(path);
       }
     }
     for (const value of ["/assets/avatars/preset-7.svg", "/assets/avatars/preset-1.svg?x=1", "//evil.test/a.svg", "javascript:alert(1)", "data:image/svg+xml;base64," + Buffer.from('<svg onload="alert(1)"/>').toString("base64"), "https://img.test/" + "a".repeat(500), "data:image/png;base64," + "A".repeat(120000)]) {
       expect((await c.post("/api/account/chief-of-staff", { agent_name: "Atlas", agent_avatar: value })).status).toBe(400);
+      expect((await c.patch("/api/me", { avatarUrl: value })).status).toBe(400);
     }
     for (const value of ["", "https://img.test/avatar.png", "http://img.test/avatar.jpg", "data:image/png;base64,iVBORw0KGgo="]) {
       expect((await c.post("/api/account/chief-of-staff", { agent_name: "Atlas", agent_avatar: value })).status).toBe(200);

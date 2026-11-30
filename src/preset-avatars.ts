@@ -14,6 +14,6 @@ export function presetSvg(glyph: string) {
 export function canonicalPreset(value: string): string | undefined {
   for (const glyph of PRESET_AVATARS) {
     const path = presetAvatar(glyph);
-    if (value === path || value === "data:image/svg+xml;base64," + Buffer.from(presetSvg(glyph)).toString("base64")) return path;
+    if (value === path || value === "data:image/svg+xml;base64," + btoa(String.fromCharCode(...new TextEncoder().encode(presetSvg(glyph))))) return path;
   }
 }

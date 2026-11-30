@@ -1,3 +1,4 @@
+import { canonicalPreset } from "../preset-avatars.ts";
 import { generateSecretKey, getPublicKey } from "applesauce-core/helpers/keys";
 import { npubEncode, nsecEncode } from "applesauce-core/helpers/pointers";
 import { ExtensionSigner } from "applesauce-signers";
@@ -191,6 +192,13 @@ async function getSigner(npub: string, password?: string): Promise<UserSigner> {
   return localSigner(unlockedSk);
 }
 
+/** Only known built-ins become absolute; other relative/data images stay local. */
+function publicAvatar(value: string): string | undefined {
+  const preset = canonicalPreset(value);
+  if (preset) return new URL(preset, location.origin).href;
+  return /^https?:\/\//.test(value) ? value : undefined;
+}
+
 const setAvatar = (url: string) => {
   const el = $("#profile-avatar");
   if (!el || !url) return;
@@ -208,7 +216,7 @@ if (profile && accountRoot) {
     await withBusy($("button[type=submit]", profile), async () => {
       try {
         const d = formData(profile);
-        const avatarUrl = d.avatarUrl.trim();
+        const avatarUrl = publicAvatar(d.avatarUrl.trim()) || d.avatarUrl.trim();
         await api("/api/me", { method: "PATCH", body: { displayName: d.displayName, ...(avatarUrl ? { avatarUrl } : {}) } });
         if (avatarUrl) setAvatar(avatarUrl);
         let msg = "Saved";
@@ -295,7 +303,7 @@ function initChiefOfStaff(root: HTMLElement, npub: string, needsPassword: () => 
     const img = $<HTMLImageElement>("#cos-preview", root)!;
     if (url) { img.src = url; img.hidden = false; } else img.hidden = true;
   };
-  root.querySelectorAll<HTMLElement>("[data-preset]").forEach((b) => b.addEventListener("click", () => { $<HTMLInputElement>("#cos-avatar-url", root)!.value = ""; setPreview(b.dataset.preset!); }));
+  wizard.querySelectorAll<HTMLElement>("[data-preset]").forEach((b) => b.addEventListener("click", () => { $<HTMLInputElement>("#cos-avatar-url", root)!.value = ""; setPreview(b.dataset.preset!); }));
   $("#cos-avatar-url", root)!.addEventListener("input", (e) => { const v = (e.target as HTMLInputElement).value.trim(); if (/^https?:\/\//.test(v) || !v) setPreview(v); });
   $("#cos-avatar-file", root)!.addEventListener("change", async (e) => {
     const f = (e.target as HTMLInputElement).files?.[0];
@@ -328,7 +336,7 @@ function initChiefOfStaff(root: HTMLElement, npub: string, needsPassword: () => 
         const saved = (await api("/api/account/chief-of-staff", { method: "POST", body: payload })).chiefOfStaff;
         if ($<HTMLInputElement>("#cos-publish", root)!.checked) {
           try {
-            const r = await publishAgentProfile(await poolRelayIO(), agent, { name: saved.agent_name, picture: /^https?:/.test(saved.agent_avatar) ? saved.agent_avatar : undefined, about: saved.agent_role || undefined }, relayList());
+            const r = await publishAgentProfile(await poolRelayIO(), agent, { name: saved.agent_name, picture: publicAvatar(saved.agent_avatar), about: saved.agent_role || undefined }, relayList());
             note = r.accepted ? `Profile published to ${r.accepted} relay${r.accepted === 1 ? "" : "s"}.` : "No relay accepted the agent profile.";
           } catch (e: any) { note = `Agent profile not published: ${e.message}`; }
         }

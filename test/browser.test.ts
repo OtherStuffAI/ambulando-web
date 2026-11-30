@@ -271,7 +271,7 @@ test("every default avatar saves against server validation and reopens without c
     for (let i = 0; i < 6; i++) {
       await page.locator("#cos-start").click();
       await page.locator("#cos-next").click();
-      await page.locator("[data-preset]").nth(i).click();
+      await page.locator("#cos-section [data-preset]").nth(i).click();
       const avatar = await page.locator("#cos-preview").getAttribute("src");
       await page.locator("#cos-next").click();
       await page.locator("#cos-publish").uncheck();
@@ -296,5 +296,55 @@ test("every default avatar saves against server validation and reopens without c
     await assertAgentRecovery(page);
     expect(await page.evaluate(() => (window as any).extensionCalls)).toEqual([]);
     expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+  });
+}, 30000);
+
+
+test("existing profile URL input normalizes presets; account and agent publish absolute URLs in verified events", async () => {
+  await fixture(async (page, origin, events) => {
+    await signup(page, origin);
+    const before = await accountData(page, "/api/me");
+    const enrolments = await accountData(page, "/api/me/enrolments");
+    expect(await page.locator("#profile-form [data-preset]").count()).toBe(0);
+    for (let i = 0; i < 6; i++) {
+      const path = `/assets/avatars/preset-${i + 1}.svg`;
+      await page.locator('#profile-form [name=avatarUrl]').fill(path);
+      await page.locator('#profile-form [name=password]').fill("correct horse");
+      await page.locator('#profile-form button[type=submit]').click();
+      await page.waitForFunction(() => document.querySelector('#profile-form .form-ok')?.textContent?.includes("published to 1 relay"));
+      const event = events.at(-1);
+      expect(verifyEvent(event)).toBe(true);
+      expect(event.kind).toBe(0);
+      expect(npubEncode(event.pubkey)).toBe(before.user.npub);
+      expect(JSON.parse(event.content).picture).toBe(origin + path);
+      expect(event.content).not.toContain("nsec");
+      await page.reload();
+      await page.locator("#backup-box").waitFor({ state: "visible" });
+      expect(await page.locator("#profile-avatar").getAttribute("src")).toBe(origin + path);
+      await page.locator("#profile-avatar").evaluate((img: HTMLImageElement) => img.decode());
+      expect((await accountData(page, "/api/me")).user.npub).toBe(before.user.npub);
+      expect(await accountData(page, "/api/me/enrolments")).toEqual(enrolments);
+    }
+    await page.locator("#cos-start").click();
+    await page.locator("#cos-next").click();
+    await page.locator("#cos-section [data-preset]").nth(0).click();
+    await page.locator("#cos-next").click();
+    await page.locator("#cos-password").fill("correct horse");
+    await page.locator("#cos-next").click();
+    await page.locator('[data-pane="4"]').waitFor({ state: "visible" });
+    const event = events.at(-1);
+    const saved = await accountData(page, "/api/account/chief-of-staff");
+    expect(verifyEvent(event)).toBe(true);
+    expect(event.kind).toBe(0);
+    expect(npubEncode(event.pubkey)).toBe(saved.chiefOfStaff.agent_npub);
+    expect(JSON.parse(event.content).picture).toBe(origin + "/assets/avatars/preset-1.svg");
+    expect(event.content).not.toContain("nsec");
+    await assertAgentRecovery(page);
+    await page.reload();
+    await page.locator("#backup-box").waitFor({ state: "visible" });
+    await page.locator("#cos-preview").evaluate((img: HTMLImageElement) => img.decode());
+    expect(await accountData(page, "/api/account/chief-of-staff")).toEqual(saved);
+    expect(await accountData(page, "/api/me/enrolments")).toEqual(enrolments);
+    expect(await page.evaluate(() => (window as any).extensionCalls)).toEqual([]);
   });
 }, 30000);

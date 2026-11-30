@@ -323,7 +323,7 @@ export async function createApp(opts: AppOptions = {}) {
         const b = await body(req);
         const displayName = b.displayName !== undefined ? cleanName(b.displayName, "Display name") : s.user.display_name;
         const agentName = b.agentName !== undefined ? cleanName(b.agentName, "Chief of Staff name", 60, true) : s.user.agent_name;
-        const avatarUrl = b.avatarUrl !== undefined ? cleanImage(b.avatarUrl, "Avatar") : s.user.avatar_url;
+        const avatarUrl = b.avatarUrl !== undefined ? cleanImage(b.avatarUrl, "Avatar", true) : s.user.avatar_url;
         const u = await store.updateUser(s.user.id, { display_name: displayName, agent_name: agentName, avatar_url: avatarUrl });
         return json({ user: userView(u, s.isAdmin) });
       }
