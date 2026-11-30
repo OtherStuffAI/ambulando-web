@@ -92,16 +92,30 @@ export function localSigner(sk: Uint8Array): UserSigner {
 }
 
 /** Signer backed by a NIP-07 extension (`window.nostr`). */
-export function extensionSigner(nostr: any): UserSigner {
+export function extensionSigner(nostr: any, expectedPubkey?: string): UserSigner {
+  const check = async () => {
+    const pubkey = await nostr.getPublicKey();
+    if (expectedPubkey && pubkey !== expectedPubkey) throw new Error("Your extension identity does not match your signed-in account. Switch to the matching identity or sign in again.");
+    return pubkey;
+  };
   return {
-    getPublicKey: () => nostr.getPublicKey(),
-    signEvent: (t) => nostr.signEvent(t),
+    getPublicKey: check,
+    signEvent: async (t) => {
+      const pubkey = await check();
+      const event = await nostr.signEvent(t);
+      if (event.pubkey !== pubkey) throw new Error("The extension signed with a different identity. Nothing was published.");
+      return event;
+    },
     nip44Encrypt: async (other, text) => {
       if (!nostr.nip44?.encrypt) throw new Error("Your Nostr extension does not support NIP-44 encryption. Update it, or sign in with your password and unlock your key instead.");
-      return nostr.nip44.encrypt(other, text);
+      await check();
+      const ciphertext = await nostr.nip44.encrypt(other, text);
+      await check();
+      return ciphertext;
     },
     nip44Decrypt: async (other, ct) => {
       if (!nostr.nip44?.decrypt) throw new Error("Your Nostr extension does not support NIP-44 decryption.");
+      await check();
       return nostr.nip44.decrypt(other, ct);
     },
   };

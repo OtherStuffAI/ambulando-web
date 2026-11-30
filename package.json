@@ -13,6 +13,7 @@
     "nostr-tools": "^2.26.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "bun-types": "^1.4.5"
   }
 }

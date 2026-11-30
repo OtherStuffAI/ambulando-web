@@ -10,6 +10,7 @@ import { realStripe, verifyStripeSignature, type StripeClient, type StripeFactor
 import type { BackupBundle } from "./shared/backup.ts";
 import { renderPage } from "./views.ts";
 import { clientBundle, APP_CSS } from "./assets.ts";
+import { WEBSITE_BUILD } from "./version.ts";
 
 export const AUTH_KIND = 22242;
 const SESSION_TTL_MS = 14 * 24 * 3600_000;
@@ -617,7 +618,7 @@ export async function createApp(opts: AppOptions = {}) {
         : html(200, `Enrol · ${c.title}`, "enrol", enrolPage(await cohortView(c), ctx.user, await stripeView().then((v) => v.configured)));
     }
     if (path === "/login") return html(200, "Sign in", "login", loginPage());
-    if (path === "/account") return html(200, "Your account", "account", accountPage(ctx.user));
+    if (path === "/account") return html(200, "Your account", "account", accountPage(ctx.user, s?.method));
     if (path === "/admin") return html(200, "Admin", "admin", adminPage(ctx.user));
     return null;
   }
@@ -637,7 +638,7 @@ export async function createApp(opts: AppOptions = {}) {
     const url = new URL(req.url);
     try {
       if (url.pathname === "/health") {
-        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7" });
+        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: WEBSITE_BUILD });
       }
       if (url.pathname === "/_app/app.css") return new Response(APP_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache" } });
       if (url.pathname === "/_app/client.js") return new Response(await clientBundle(), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });

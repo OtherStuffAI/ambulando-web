@@ -143,11 +143,11 @@ function cosCard(u: NonNullable<PageCtx["user"]>) {
 ${u.agentNpub ? `<div class="mono copyrow"><code>${esc(u.agentNpub)}</code><button class="btn btn-outline btn-sm" type="button" data-copy="${esc(u.agentNpub)}">Copy</button></div><span class="pill pill-lock">Encrypted to your Nostr key (NIP-44)</span>` : `<p class="muted small">No Nostr identity yet. Run setup to generate one.</p>`}</div></div>`;
 }
 
-export function accountPage(user: PageCtx["user"]) {
+export function accountPage(user: PageCtx["user"], authMethod = "password") {
   if (!user) return `<section class="wrap section narrow"><div class="card form"><h1>Your account</h1><p>Sign in to see your courses, your npub and your Chief of Staff agent.</p><a class="btn btn-primary" href="/login">Sign in</a></div></section>`;
   const avatar = user.avatarUrl ? `<img class="profile-avatar" id="profile-avatar" src="${esc(user.avatarUrl)}" alt="" width="64" height="64" referrerpolicy="no-referrer">` : `<span class="profile-avatar profile-avatar-empty" id="profile-avatar" aria-hidden="true">${esc((user.displayName || "?").slice(0, 1).toUpperCase())}</span>`;
   const presets = PRESET_AVATARS.map((g) => `<button class="preset" type="button" data-preset="${esc(presetAvatar(g))}" aria-label="Preset avatar ${esc(g)}"><img src="${esc(presetAvatar(g))}" alt="" width="44" height="44"></button>`).join("");
-  return `<section class="wrap section" id="account-root" data-npub="${esc(user.npub)}"><p class="eyebrow">Your account</p><h1>Hello${user.displayName ? ", " + esc(user.displayName) : ""}</h1>
+  return `<section class="wrap section" id="account-root" data-npub="${esc(user.npub)}" data-auth-method="${esc(authMethod)}"><p class="eyebrow">Your account</p><h1>Hello${user.displayName ? ", " + esc(user.displayName) : ""}</h1>
 <div class="two">
 <div class="card form"><h2>Profile</h2><div class="profile-head">${avatar}<p class="muted small" id="profile-sync">Your name and picture sync with your Nostr profile (kind 0).</p></div>
 <form id="profile-form" class="form-inner"><label>Display name<input name="displayName" maxlength="80" value="${esc(user.displayName)}"></label><label>Avatar image URL<input name="avatarUrl" maxlength="500" inputmode="url" placeholder="https://…" value="${user.avatarUrl.startsWith("data:") ? "" : esc(user.avatarUrl)}"></label>
@@ -173,7 +173,7 @@ export function accountPage(user: PageCtx["user"]) {
 <div class="wizard-pane" data-pane="3" hidden><h3>Generate and encrypt its identity</h3><p class="muted">We create a separate Nostr keypair for your Chief of Staff in this browser. Its private key is encrypted to <em>your</em> Nostr key with NIP-44 before anything is saved. The server only ever stores ciphertext.</p>
 <div id="cos-password-row" hidden><label>Password (to unlock your key for encryption)<input id="cos-password" type="password" autocomplete="current-password"></label></div>
 <label class="check"><input type="checkbox" id="cos-publish" checked> Publish the agent's Nostr profile (name and picture) to relays</label>
-${user.hasAgentKey ? `<label class="check"><input type="checkbox" id="cos-regen"> Generate a new key (replaces the existing one)</label>` : ""}</div>
+<label class="check" id="cos-regen-row" ${user.hasAgentKey ? "" : "hidden"}><input type="checkbox" id="cos-regen"> Generate a new key (replaces the existing one)</label></div>
 <div class="wizard-pane" data-pane="4" hidden><h3>Your Chief of Staff is ready</h3><div id="cos-done"></div></div>
 <div class="form-error" id="cos-error" role="alert" hidden></div>
 <div class="wizard-nav"><button class="btn btn-outline" type="button" id="cos-back">Back</button><button class="btn btn-primary" type="button" id="cos-next">Continue</button></div></div></div>

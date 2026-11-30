@@ -64,3 +64,11 @@ bun scripts/import-sqlite.ts --rollback ./import-manifest.json
 ### Testing against the real NStack code
 
 `bun test ./test` uses an in-process fake of the NStack contract. `TOWER_SRC=/path/to/tower scripts/real-nstack-test.sh` additionally runs `test/nstack-real.test.ts` against Tower's actual app-db implementation on a throwaway local PostgreSQL (started and removed by the script).
+
+### Browser signer regression tests
+
+`bun test test/browser.test.ts` runs the real bundled client in headless Chrome with an isolated browser context, in-memory NStack and Stripe fixtures, and a local WebSocket relay. Install Google Chrome, or run `bunx playwright install chromium` and use `BROWSER_CHANNEL=chromium bun test ./test`. No production credentials, network relays or paid accounts are used. Browser contexts, HTTP servers and relays close after each test.
+
+The authenticated session method selects the signer. Password sessions unlock the encrypted account backup locally, verify its public key and keep the secret only in page memory; returning from checkout or reloading requires unlocking again. They never probe an installed NIP-07 extension. Explicit extension sessions check the selected extension identity before signing or encryption, and fail if it changes or is rejected. Editing a Chief of Staff preserves its existing encrypted identity unless key replacement is selected.
+
+The tests cover signup and simulated paid-checkout return, returning login, visible password unlock with an unrelated extension installed, profile publication, locked/wrong/mismatched local keys, delayed backup loading, extension matching/mismatch/rejection, NIP-44 agent recovery, and existing key/enrolment preservation. `/health` retains marketing `artifactVersion: v7` and includes the source `build` from `src/version.ts`; deployment version is verified separately in the hosting platform.

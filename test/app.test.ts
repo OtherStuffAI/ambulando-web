@@ -23,7 +23,7 @@ describe("health, static and pages", () => {
     const { anon } = await setup();
     const r = await anon().get("/health");
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ status: "ok", app: "ambulando-web", artifactVersion: "v7" });
+    expect(await r.json()).toEqual({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.11.30.1" });
   });
   test("landing page, brand assets and nav links", async () => {
     const { anon } = await setup();
@@ -390,7 +390,7 @@ import { finalizeEvent, verifyEvent as verifyNostrEvent, type Event } from "nost
 import { decode as nip19Decode, npubEncode as npubOf } from "nostr-tools/nip19";
 import * as nip44 from "nostr-tools/nip44";
 import {
-  decryptAgentNsec, encryptAgentNsec, fetchProfile, generateAgentIdentity, localSigner, mergeProfile, parseRelays,
+  decryptAgentNsec, encryptAgentNsec, extensionSigner, fetchProfile, generateAgentIdentity, localSigner, mergeProfile, parseRelays,
   profileDisplayName, profilePicture, publishAgentProfile, publishProfileUpdate, DEFAULT_RELAYS, type RelayIO,
 } from "../src/shared/nostr-profile.ts";
 
@@ -405,6 +405,24 @@ class MockRelays implements RelayIO {
 const kind0 = (sk: Uint8Array, meta: object, created_at: number) => finalizeEvent({ kind: 0, created_at, tags: [], content: JSON.stringify(meta) }, sk);
 
 describe("nostr profile helpers (mocked relays)", () => {
+  test("extension identity changes during signing and encryption do not publish or return ciphertext", async () => {
+    const mine = genSk(), other = genSk();
+    try {
+      const io = new MockRelays();
+      const signer = extensionSigner({
+        getPublicKey: async () => pubOf(mine),
+        signEvent: async (template: any) => finalizeEvent(template, other),
+      }, pubOf(mine));
+      await expect(publishProfileUpdate(io, signer, { displayName: "Changed" })).rejects.toThrow("different identity");
+      expect(io.published).toHaveLength(0);
+      let switched = false;
+      const changing = extensionSigner({
+        getPublicKey: async () => pubOf(switched ? other : mine),
+        nip44: { encrypt: async () => { switched = true; return "ciphertext"; } },
+      }, pubOf(mine));
+      await expect(changing.nip44Encrypt(pubOf(mine), "synthetic test message")).rejects.toThrow("does not match");
+    } finally { mine.fill(0); other.fill(0); }
+  });
   test("fetchProfile picks the newest kind 0 from the author and ignores junk", async () => {
     const sk = genSk(), other = genSk(), io = new MockRelays();
     io.events = [kind0(sk, { name: "old" }, 100), kind0(sk, { display_name: "New Name", picture: "https://x.test/a.png" }, 200), kind0(other, { name: "imposter" }, 300),

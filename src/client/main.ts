@@ -154,20 +154,40 @@ if (complete) {
 const accountRoot = $("#account-root");
 let unlockedSk: Uint8Array | null = null;
 let backupBundle: any = null;
+// Fetch independently of enrolments; signing waits for this request, including
+// when setup is opened before the account's other requests finish.
+const backupReady = accountRoot ? api("/api/me/backup").then(({ backup }) => { backupBundle = backup; }) : Promise.resolve();
+// Keep an early rejection handled until a signing action can show it to the user.
+void backupReady.catch(() => {});
 
-/** Extension signer when it controls the account key; else the unlocked local key (optionally unlocking with the password). */
+async function unlockAccountKey(npub: string, password: string) {
+  await backupReady;
+  if (!backupBundle) throw new Error("No encrypted key backup is available for this account.");
+  const d = decode(await decryptNsec(backupBundle, password));
+  if (d.type !== "nsec") throw new Error("Backup does not contain a valid key");
+  const sk = d.data as Uint8Array;
+  if (getPublicKey(sk) !== hexOf(npub)) {
+    sk.fill(0);
+    throw new Error("The backed-up key does not match your signed-in account.");
+  }
+  unlockedSk?.fill(0);
+  unlockedSk = sk;
+}
+
+/** Only the explicitly selected login method may provide this account's signer. */
 async function getSigner(npub: string, password?: string): Promise<UserSigner> {
   const pubkey = hexOf(npub);
-  const nostr = (window as any).nostr;
-  if (nostr) {
-    try { if ((await nostr.getPublicKey()) === pubkey) return extensionSigner(nostr); } catch { /* fall through to local key */ }
+  if (accountRoot?.dataset.authMethod === "nostr") {
+    const nostr = (window as any).nostr;
+    if (!nostr) throw new Error("Your sign-in extension is unavailable. Sign in again with your extension or password.");
+    const signer = extensionSigner(nostr, pubkey);
+    await signer.getPublicKey();
+    return signer;
   }
-  if (!unlockedSk && backupBundle && password) {
-    const d = decode(await decryptNsec(backupBundle, password));
-    if (d.type !== "nsec") throw new Error("Backup does not contain a valid key");
-    unlockedSk = d.data as Uint8Array;
-  }
+  await backupReady;
+  if (!unlockedSk && password) await unlockAccountKey(npub, password);
   if (!unlockedSk) throw new Error(backupBundle ? "Enter your password to unlock your key." : "No Nostr extension or unlocked key is available to sign with.");
+  if (getPublicKey(unlockedSk) !== pubkey) throw new Error("The unlocked key does not match your signed-in account.");
   return localSigner(unlockedSk);
 }
 
@@ -181,7 +201,7 @@ const setAvatar = (url: string) => {
 const profile = $<HTMLFormElement>("#profile-form");
 if (profile && accountRoot) {
   const npub = accountRoot.dataset.npub!;
-  const needsPassword = () => !(window as any).nostr;
+  const needsPassword = () => accountRoot.dataset.authMethod !== "nostr" && !unlockedSk;
   profile.addEventListener("submit", async (e) => {
     e.preventDefault();
     showError(profile, null); showError(profile, null, ".form-ok");
@@ -223,7 +243,8 @@ if (profile && accountRoot) {
       ? `<div class="table-wrap"><table><thead><tr><th>Course</th><th>Starts</th><th>Status</th><th>Paid</th></tr></thead><tbody>${enrolments.map((x: any) =>
         `<tr><td><a href="/courses/${esc(x.slug)}">${esc(x.title)}</a><div class="muted small">${esc(x.schedule)}</div></td><td>${esc(x.startDate)}</td><td><span class="status status-${esc(x.status)}">${esc(x.status)}</span></td><td>${x.status === "paid" ? money(x.amountCents, x.currency) : "—"}</td></tr>`).join("")}</tbody></table></div>`
       : `You haven't enrolled yet. <a href="/courses">Browse courses</a>.`;
-    const { backup } = await api("/api/me/backup");
+    await backupReady;
+    const backup = backupBundle;
     if (backup) {
       backupBundle = backup;
       $("#backup-box")!.hidden = false;
@@ -232,9 +253,8 @@ if (profile && accountRoot) {
         e.preventDefault();
         showError(unlock, null);
         try {
-          const nsec = await decryptNsec(backup, formData(unlock).password);
-          const d = decode(nsec);
-          if (d.type === "nsec") unlockedSk = d.data as Uint8Array;
+          await unlockAccountKey(npub, formData(unlock).password);
+          const nsec = nsecEncode(unlockedSk!);
           $("#nsec")!.textContent = nsec;
           $("#nsec-out")!.hidden = false;
           $("#copy-nsec")!.onclick = () => navigator.clipboard?.writeText(nsec);
@@ -254,6 +274,7 @@ function initChiefOfStaff(root: HTMLElement, npub: string, needsPassword: () => 
   const val = (id: string) => ($<HTMLInputElement>(id, root)!).value.trim();
   const fail = (m: string | null) => { errEl.textContent = m ?? ""; errEl.hidden = !m; };
   let step = 1;
+  let hasAgentKey = !$("#cos-regen-row", root)!.hidden;
   let avatar = ($<HTMLImageElement>("#cos-preview", root)!).getAttribute("src") ?? "";
 
   const show = (n: number) => {
@@ -262,7 +283,7 @@ function initChiefOfStaff(root: HTMLElement, npub: string, needsPassword: () => 
     wizard.querySelectorAll<HTMLElement>(".steps li").forEach((li) => { const k = Number(li.dataset.step); li.classList.toggle("on", k === n); li.classList.toggle("done", k < n); });
     back.hidden = n === 1 || n === 4;
     next.hidden = n === 4;
-    next.textContent = n === 3 ? (($<HTMLInputElement>("#cos-regen", root) && !$<HTMLInputElement>("#cos-regen", root)!.checked) ? "Save Chief of Staff" : "Generate, encrypt & save") : "Continue";
+    next.textContent = n === 3 ? (hasAgentKey && !$<HTMLInputElement>("#cos-regen", root)!.checked ? "Save Chief of Staff" : "Generate, encrypt & save") : "Continue";
     if (n === 3) ($("#cos-password-row", root)!).hidden = !needsPassword() || !!unlockedSk;
   };
   $("#cos-start", root)!.addEventListener("click", () => { wizard.hidden = false; show(1); wizard.scrollIntoView({ behavior: "smooth", block: "nearest" }); });
@@ -294,10 +315,10 @@ function initChiefOfStaff(root: HTMLElement, npub: string, needsPassword: () => 
   async function finish() {
     const payload: Record<string, unknown> = { agent_name: val("#cos-name"), agent_role: val("#cos-role"), agent_avatar: avatar };
     const regen = $<HTMLInputElement>("#cos-regen", root);
-    const wantKey = !regen || regen.checked;
+    const wantKey = !hasAgentKey || regen?.checked;
     let note = "";
     if (wantKey) {
-      const signer = await getSigner(npub, val("#cos-password"));
+      const signer = await getSigner(npub, $<HTMLInputElement>("#cos-password", root)!.value);
       const agent = generateAgentIdentity();
       try {
         const enc = await encryptAgentNsec(signer, agent.nsec);
@@ -318,6 +339,9 @@ function initChiefOfStaff(root: HTMLElement, npub: string, needsPassword: () => 
   }
 
   function done(c: any, note: string) {
+    hasAgentKey = !!c.agent_npub;
+    $("#cos-regen-row", root)!.hidden = !hasAgentKey;
+    $<HTMLInputElement>("#cos-regen", root)!.checked = false;
     const avatarHtml = c.agent_avatar ? `<img class="cos-avatar" src="${esc(c.agent_avatar)}" alt="" width="72" height="72">` : `<span class="cos-avatar cos-avatar-empty" aria-hidden="true">${esc(c.agent_name.slice(0, 1).toUpperCase())}</span>`;
     const card = `<div class="cos-card">${avatarHtml}<div class="cos-meta"><h3>${esc(c.agent_name)}</h3>${c.agent_role ? `<p class="muted small">${esc(c.agent_role)}</p>` : ""}
 <div class="mono copyrow"><code>${esc(c.agent_npub)}</code><button class="btn btn-outline btn-sm" type="button" data-copy="${esc(c.agent_npub)}">Copy</button></div><span class="pill pill-lock">Encrypted to your Nostr key (NIP-44)</span></div></div>`;
