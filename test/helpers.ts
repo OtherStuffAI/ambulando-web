@@ -11,14 +11,18 @@ export class MockStripe {
   sessions = new Map<string, CheckoutSession & { params: CheckoutParams }>();
   keyOk = true;
   created = 0;
+  checkoutByKey = new Map<string, CheckoutSession>();
   factoryKeys: string[] = [];
   factory = (key: string): StripeClient => {
     this.factoryKeys.push(key);
     return {
       createCheckoutSession: async (p) => {
+        const existing = this.checkoutByKey.get(p.idempotencyKey);
+        if (existing) return existing;
         const id = `cs_test_${++this.created}`;
-        const s = { id, url: `https://checkout.stripe.test/${id}`, status: "open", payment_status: "unpaid", client_reference_id: String(p.enrolmentId), amount_total: p.amountCents, payment_intent: null, params: p };
+        const s = { id, url: `https://checkout.stripe.test/${id}`, status: "open", payment_status: "unpaid", client_reference_id: p.clientReferenceId ?? String(p.enrolmentId), currency: p.currency, metadata: p.metadata, amount_total: p.amountCents, payment_intent: null, params: p };
         this.sessions.set(id, s);
+        this.checkoutByKey.set(p.idempotencyKey, s);
         return s;
       },
       retrieveCheckoutSession: async (id) => {
@@ -59,8 +63,7 @@ export class Client {
   }
 }
 
-export function newNstack(owner = npubEncode(getPublicKey(generateSecretKey()))) {
-  const appSk = generateSecretKey();
+export function newNstack(owner = npubEncode(getPublicKey(generateSecretKey())), appSk = generateSecretKey()) {
   const fake = new FakeNstack(owner, appSk);
   const nstack = new NstackDb({ baseUrl: "https://nstack.test", ownerNpub: owner, appSecret: nsecEncode(appSk), fetch: fake.fetch as typeof fetch });
   return { fake, nstack, owner, appSk };

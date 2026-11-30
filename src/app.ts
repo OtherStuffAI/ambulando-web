@@ -1,3 +1,4 @@
+import { CourseCredits, CourseCreditError, enrollmentId } from "./course-credit.ts";
 import { PRESET_AVATARS, presetAvatar, presetSvg, canonicalPreset } from "./preset-avatars.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { decodePointer, npubEncode, verifyEvent } from "applesauce-core/helpers";
@@ -57,6 +58,7 @@ export async function createApp(opts: AppOptions = {}) {
   const store = new Store(nstack);
   if (config.nstack?.ensureSchema !== false) await ensureSchema(nstack);
   await store.seedIfEmpty(SEED_COHORT);
+  const courseCredits = new CourseCredits(nstack, config);
   const box = await SecretBox.create({ secretKey: config.secretKey });
   const stripeFactory = opts.stripeFactory ?? realStripe;
   const loginAttempts = new Map<string, { n: number; reset: number }>();
@@ -136,6 +138,7 @@ export async function createApp(opts: AppOptions = {}) {
       highlights: JSON.parse(c.highlights) as string[], modules: JSON.parse(c.modules) as { title: string; summary: string }[],
       startDate: c.start_date, endDate: c.end_date, schedule: c.schedule, location: c.location,
       priceCents: c.price_cents, currency: c.currency, capacity: c.capacity, status: c.status,
+      courseCredit: await courseCredits.view(c),
       enrolled, seatsLeft: Math.max(0, c.capacity - taken),
     };
   }
@@ -190,13 +193,19 @@ export async function createApp(opts: AppOptions = {}) {
   }
 
   // ---------- enrolment settlement ----------
-  async function settle(enrolmentId: number, s: CheckoutSession): Promise<"paid" | "failed" | "pending"> {
+  async function settle(enrolmentId: number, s: CheckoutSession, requireCreditRefresh = false): Promise<"paid" | "failed" | "pending"> {
     const enr = await store.enrolmentById(enrolmentId);
     if (!enr) return "pending";
+    const creditReceipt = await courseCredits.record(enrolmentId);
+    if (creditReceipt && (s.payment_status === "paid" || s.payment_status === "no_payment_required")) await courseCredits.validatePayment(enrolmentId, s);
     const paid = s.payment_status === "paid" || s.payment_status === "no_payment_required";
     if (paid) {
       const cohort = await store.cohortById(enr.cohort_id);
       if (cohort) await store.markPaid(cohort, enr, { sessionId: s.id, amount: s.amount_total ?? null, paymentIntent: s.payment_intent ?? null });
+      if (creditReceipt) {
+        try { await courseCredits.refresh(enrolmentId, s); }
+        catch (e) { if (requireCreditRefresh) throw e; }
+      }
       return "paid";
     }
     if (s.status === "expired") {
@@ -329,6 +338,11 @@ export async function createApp(opts: AppOptions = {}) {
       }
     }
 
+    if (path === "/api/account/credit-config" && m === "GET") {
+      await requireUser(req);
+      return json({ base_url: config.nstack?.baseUrl ?? null });
+    }
+
     if (path === "/api/account/chief-of-staff") {
       const s = await requireUser(req);
       const agentView = (u: User) => ({
@@ -377,6 +391,29 @@ export async function createApp(opts: AppOptions = {}) {
       return json({ course: await cohortView(c) });
     }
 
+    const creditCheckout = path.match(/^\/api\/enrolments\/(\d+)\/credit-checkout$/);
+    if (creditCheckout && m === "POST") {
+      const session = await requireUser(req), id = Number(creditCheckout[1]);
+      const enrolment = await store.enrolmentById(id);
+      if (!enrolment || enrolment.user_id !== session.user.id || enrolment.status === "paid") throw new HttpError(404, "Pending enrolment not found");
+      const cohort = await cohortById(enrolment.cohort_id);
+      if (!cohort || cohort.status !== "published") throw new HttpError(409, "Course is not available");
+      if ((await stripeView()).mode !== "test") throw new HttpError(503, "Course service credit requires test payments.");
+      const held = await store.reserve(session.user, cohort, Date.now() + RESERVATION_MS);
+      if ("error" in held) throw new HttpError(409, held.error === "cohort_full" ? "This cohort is full." : "This enrolment is already paid.");
+      const binding = await courseCredits.bind(id, session.user.npub, String((await body(req)).order_id ?? ""));
+      const stripe = await stripeClient();
+      if (!stripe) throw new HttpError(503, "Stripe is not configured");
+      const terms = JSON.parse(binding.terms_json);
+      const attempt = await courseCredits.checkoutAttempt(id, stripe);
+      const cs = attempt.existing ?? await stripe.createCheckoutSession({ enrolmentId: id, clientReferenceId: binding.enrollment_ref, metadata: JSON.parse(binding.metadata_json),
+        cohortTitle: cohort.title, amountCents: terms.gross_amount_cents, currency: terms.gross_currency.toLowerCase(), customerEmail: session.user.email ?? undefined,
+        idempotencyKey: attempt.row.checkout_key, successUrl: `${origin(req)}/courses/${cohort.slug}/enrol/complete?session_id={CHECKOUT_SESSION_ID}`, cancelUrl: `${origin(req)}/courses/${cohort.slug}/enrol?cancelled=1` });
+      await courseCredits.attachCheckout(id, attempt.row.checkout_key, cs.id);
+      await store.attachCheckout(id, cs.id);
+      return json({ status: "pending", checkoutUrl: cs.url, user: userView(session.user) });
+    }
+
     mm = path.match(/^\/api\/courses\/([a-z0-9-]+)\/enrol$/);
     if (mm && m === "POST") return enrol(req, mm[1]);
 
@@ -387,10 +424,10 @@ export async function createApp(opts: AppOptions = {}) {
       const stripe = await stripeClient();
       if (!stripe) throw new HttpError(503, "Stripe is not configured", "stripe_not_configured");
       const cs = await stripe.retrieveCheckoutSession(sid).catch((e) => { throw new HttpError(502, `Stripe error: ${e.message}`); });
-      const enr = await store.enrolmentById(Number(cs.client_reference_id));
+      const enr = await store.enrolmentById(enrollmentId(cs.client_reference_id));
       if (!enr || enr.user_id !== s.user.id) throw new HttpError(404, "Enrolment not found");
       const status = await settle(enr.id, cs);
-      return json({ status, enrolment: (await myEnrolments(s.user.id)).find((e) => e.id === enr.id), user: userView(s.user, s.isAdmin) });
+      return json({ courseCredit: await courseCredits.receipt(enr.id), status, enrolment: (await myEnrolments(s.user.id)).find((e) => e.id === enr.id), user: userView(s.user, s.isAdmin) });
     }
 
     if (path === "/api/stripe/webhook" && m === "POST") {
@@ -402,11 +439,11 @@ export async function createApp(opts: AppOptions = {}) {
       if (await store.beginStripeEvent(ev.id)) return json({ received: true, duplicate: true });
       const obj = ev.data?.object;
       if (/^checkout\.session\.(completed|async_payment_succeeded|async_payment_failed|expired)$/.test(ev.type) && obj?.client_reference_id) {
-        const enrId = Number(obj.client_reference_id);
+        const enrId = enrollmentId(obj.client_reference_id);
         if (ev.type === "checkout.session.async_payment_failed") {
           const enr = await store.enrolmentById(enrId);
           if (enr) await store.markFailed(enr);
-        } else await settle(enrId, obj);
+        } else await settle(enrId, obj, true);
       }
       await store.finishStripeEvent(ev.id);
       return json({ received: true });
@@ -420,16 +457,19 @@ export async function createApp(opts: AppOptions = {}) {
   async function myEnrolments(userId: number) {
     const rows = await store.enrolmentsForUser(userId);
     const cohorts = await store.cohortsByIds(rows.map((r) => r.cohort_id));
-    return rows.flatMap((r) => {
+    return (await Promise.all(rows.map(async (r) => {
       const c = cohorts.get(r.cohort_id);
-      return c ? [{ id: r.id, status: r.status, amountCents: r.amount_cents, currency: r.currency, createdAt: r.created_at, paidAt: r.paid_at, title: c.title, slug: c.slug, startDate: c.start_date, schedule: c.schedule, location: c.location }] : [];
-    });
+      return c ? [{ id: r.id, status: r.status, amountCents: r.amount_cents, currency: r.currency, createdAt: r.created_at, paidAt: r.paid_at, courseCredit: await courseCredits.receipt(r.id), title: c.title, slug: c.slug, startDate: c.start_date, schedule: c.schedule, location: c.location }] : [];
+    }))).flat();
   }
 
   async function enrol(req: Request, slug: string): Promise<Response> {
     const b = await body(req);
     const cohort = await cohortBySlug(slug);
     if (!cohort || cohort.status !== "published") throw new HttpError(404, "Course not found");
+    const creditOffer = await courseCredits.view(cohort);
+    if (creditOffer && (await stripeView()).mode !== "test") throw new HttpError(503, "Course service credit requires configured test payments.", "course_credit_unavailable");
+    if (creditOffer && !creditOffer.enabled) throw new HttpError(503, "Course service credit is not activated. Checkout is unavailable for this offer.", "course_credit_unavailable");
     const stripe = await stripeClient();
     if (cohort.price_cents > 0 && !stripe) {
       throw new HttpError(503, "Payments are not set up yet. The administrator needs to add Stripe keys in /admin.", "stripe_not_configured");
@@ -486,6 +526,13 @@ export async function createApp(opts: AppOptions = {}) {
     if (!session) newToken = await createSession(user.id, "password");
     const headers: Record<string, string> = newToken ? { "set-cookie": sessionCookie(req, newToken) } : {};
     const u = user;
+    let credit;
+    try { credit = await courseCredits.prepare(reserved.enrolment, cohort, u.npub); }
+    catch (e) {
+      if (e instanceof CourseCreditError) return json({ error: e.message, code: "course_credit_unavailable", user: userView(u) }, e.status, headers);
+      throw e;
+    }
+    if (credit) return json({ status: "credit_prepare", credit, enrolmentId, user: userView(u) }, 200, headers);
 
     if (cohort.price_cents === 0) {
       await settle(enrolmentId, { id: `free_${enrolmentId}`, payment_status: "no_payment_required", amount_total: 0 } as CheckoutSession);
@@ -508,6 +555,13 @@ export async function createApp(opts: AppOptions = {}) {
   async function admin(req: Request, url: URL): Promise<Response> {
     await requireAdmin(req);
     const path = url.pathname, m = req.method;
+
+    if (path === "/api/admin/course-credit-offers" && m === "GET") return json({ enabled: config.courseCreditEnabled, offers: config.courseCreditOffers });
+    if (path === "/api/admin/users" && m === "GET") {
+      const raw = url.searchParams.get("after");
+      if (raw !== null && !/^[1-9][0-9]{0,14}$/.test(raw)) throw new HttpError(400, "Invalid user cursor");
+      return json(await store.adminUserPage(raw));
+    }
 
     if (path === "/api/admin/stripe") {
       if (m === "GET") return json({ stripe: await stripeView(), webhookUrl: `${origin(req)}/api/stripe/webhook` });
@@ -546,10 +600,13 @@ export async function createApp(opts: AppOptions = {}) {
         return json({ cohorts: await Promise.all(rows.map(async (c) => ({ ...(await cohortView(c)), revenueCents: await store.revenue(c.id) }))) });
       }
       if (m === "POST") {
-        const c = parseCohort(await body(req));
+        const b = await body(req);
+        const c = parseCohort(b);
+        courseCredits.validateSelection(c, String(b.creditOfferVersion ?? ""));
         // The unique slug index decides concurrent creates.
         const created = await store.createCohort(c);
         if (!created) throw new HttpError(409, "A cohort with that slug already exists");
+        await courseCredits.setSelection(created, String(b.creditOfferVersion ?? ""));
         return json({ cohort: await cohortView(created) }, 201);
       }
     }
@@ -559,11 +616,15 @@ export async function createApp(opts: AppOptions = {}) {
       if (!cur) throw new HttpError(404, "Cohort not found");
       if (m === "GET") return json({ cohort: await cohortView(cur) });
       if (m === "PUT" || m === "PATCH") {
-        const c = parseCohort(await body(req), cur);
+        const b = await body(req);
+        const c = parseCohort(b, cur);
+        const creditVersion = String(b.creditOfferVersion ?? await courseCredits.selection(cur.id) ?? "");
+        courseCredits.validateSelection(c, creditVersion);
         const clash = await cohortBySlug(c.slug);
         if (clash && clash.id !== cur.id) throw new HttpError(409, "A cohort with that slug already exists");
         if (c.capacity < await store.paidCount(cur.id)) throw new HttpError(400, "Capacity cannot be lower than the seats already paid for");
         const updated = await store.updateCohort(cur.id, c);
+        if (updated) await courseCredits.setSelection(updated, creditVersion);
         if (!updated) throw new HttpError(409, "A cohort with that slug already exists");
         return json({ cohort: await cohortView(updated) });
       }
@@ -596,7 +657,7 @@ export async function createApp(opts: AppOptions = {}) {
     const path = url.pathname.replace(/\/+$/, "") || "/";
     if (!PAGE_ROUTES.test(path)) return null; // static assets never touch NStack
     const s = await currentSession(req);
-    const ctx = { user: s ? userView(s.user, s.isAdmin) : null, adminNpubs: config.adminNpubs, relays: config.nostrRelays };
+    const ctx = { user: s ? userView(s.user, s.isAdmin) : null, adminNpubs: config.adminNpubs, relays: config.nostrRelays, nstackUrl: config.nstack?.baseUrl };
     const html = (status: number, title: string, page: string, bodyHtml: string) =>
       new Response(renderPage(title, page, bodyHtml, ctx), { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     const { homePage, catalogPage, coursePage, enrolPage, completePage, loginPage, accountPage, adminPage, notFoundPage } = await import("./views.ts");
@@ -617,7 +678,7 @@ export async function createApp(opts: AppOptions = {}) {
       if (!c || c.status !== "published") return html(404, "Not found", "404", notFoundPage());
       return mm[2]
         ? html(200, `Welcome to ${c.title}`, "complete", completePage(await cohortView(c), url.searchParams.get("session_id")))
-        : html(200, `Enrol · ${c.title}`, "enrol", enrolPage(await cohortView(c), ctx.user, await stripeView().then((v) => v.configured)));
+        : html(200, `Enrol · ${c.title}`, "enrol", enrolPage(await cohortView(c), ctx.user, await stripeView().then((v) => v.configured), s?.method));
     }
     if (path === "/login") return html(200, "Sign in", "login", loginPage());
     if (path === "/account") return html(200, "Your account", "account", accountPage(ctx.user, s?.method));
@@ -652,6 +713,7 @@ export async function createApp(opts: AppOptions = {}) {
       if (page) return page;
       return await staticFile(url);
     } catch (e) {
+      if (e instanceof CourseCreditError) return json({ error: e.message, code: "course_credit_unavailable" }, e.status);
       if (e instanceof HttpError) return json({ error: e.message, code: e.code }, e.status);
       if (e instanceof NstackError) {
         console.error("NStack error", e.status, e.code, e.message);

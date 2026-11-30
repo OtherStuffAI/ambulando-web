@@ -7,9 +7,11 @@ export interface PageCtx {
   } | null;
   adminNpubs: string[];
   relays?: string[];
+  nstackUrl?: string;
 }
 export interface CohortV {
   id: number; slug: string; title: string; tagline: string; description: string; highlights: string[]; modules: { title: string; summary: string }[];
+  courseCredit?: { version: string; enabled: boolean; allowanceUsdCents: number | null } | null;
   startDate: string; endDate: string; schedule: string; location: string; priceCents: number; currency: string; capacity: number; status: string; enrolled: number; seatsLeft: number;
 }
 
@@ -40,7 +42,7 @@ export function renderPage(title: string, page: string, body: string, ctx: PageC
 <meta name="theme-color" content="#000000"><meta property="og:title" content="${esc(title)} · Ambulando"><meta property="og:image" content="/assets/brand/passage-social.png">
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/brand/passage-32.png"><link rel="icon" type="image/png" sizes="16x16" href="/assets/brand/passage-16.png"><link rel="apple-touch-icon" sizes="180x180" href="/assets/brand/passage-180.png"><link rel="icon" type="image/png" sizes="192x192" href="/assets/brand/passage-192.png">
 <link rel="stylesheet" href="/_app/app.css"><script type="module" src="/_app/client.js"></script></head>
-<body data-page="${esc(page)}" data-relays="${esc((ctx.relays ?? []).join(","))}"><a class="skip" href="#main">Skip to content</a>
+<body data-nstack-url="${esc(ctx.nstackUrl ?? "")}" data-page="${esc(page)}" data-relays="${esc((ctx.relays ?? []).join(","))}"><a class="skip" href="#main">Skip to content</a>
 <header class="site"><div class="wrap bar"><a class="brand" href="/"><img src="/assets/brand/passage-app.png" width="40" height="40" alt=""><span>Ambulando</span></a><nav aria-label="Main">${nav}</nav></div></header>
 <main id="main">${body}</main>
 <footer class="site"><div class="wrap"><span>Ambulando · Work with AI, Stay Sane.</span><span class="foot-links"><a href="/courses">Courses</a><a href="/login">Sign in</a><span>Powered by NStack</span></span></div></footer>
@@ -101,16 +103,16 @@ export function coursePage(c: CohortV) {
 <section class="wrap detail"><div class="detail-main"><section class="block prose"><h2>About this cohort</h2>${paras}</section>${highlights}${modules}</div>
 <aside class="card buy"><p class="eyebrow">Enrol</p><div class="price big">${esc(money(c.priceCents, c.currency))}</div><p class="muted small">${c.priceCents ? esc(c.currency.toUpperCase()) + " · one-off card payment" : ""}</p>
 <dl class="facts">${c.startDate ? `<dt>Starts</dt><dd>${esc(fmtDate(c.startDate))}</dd>` : ""}${c.endDate ? `<dt>Ends</dt><dd>${esc(fmtDate(c.endDate))}</dd>` : ""}${c.schedule ? `<dt>Schedule</dt><dd>${esc(c.schedule)}</dd>` : ""}${c.location ? `<dt>Format</dt><dd>${esc(c.location)}</dd>` : ""}<dt>Seats</dt><dd>${c.enrolled} enrolled · ${c.seatsLeft} open</dd></dl>
-${cta}
+${courseCreditOffer(c)}${cta}
 <p class="muted small">You'll get a fresh Nostr identity and name your Chief of Staff agent.</p></aside></section>`;
 }
 
-export function enrolPage(c: CohortV, user: PageCtx["user"], stripeReady: boolean) {
+export function enrolPage(c: CohortV, user: PageCtx["user"], stripeReady: boolean, authMethod = "password") {
   const warn = !stripeReady && c.priceCents > 0 ? `<div class="notice notice-warn" role="alert"><strong>Payments aren't set up yet.</strong> The administrator needs to add Stripe keys in <a href="/admin">/admin</a> before you can pay.</div>` : "";
-  const summary = `<aside class="card"><p class="eyebrow">Your cohort</p><h2>${esc(c.title)}</h2><p class="muted">${esc(c.tagline)}</p><div class="badges">${badges(c)}</div><div class="price big">${esc(money(c.priceCents, c.currency))}</div>${seatsLabel(c)}</aside>`;
+  const summary = `<aside class="card"><p class="eyebrow">Your cohort</p><h2>${esc(c.title)}</h2><p class="muted">${esc(c.tagline)}</p><div class="badges">${badges(c)}</div><div class="price big">${esc(money(c.priceCents, c.currency))}</div>${seatsLabel(c)}${courseCreditOffer(c)}</aside>`;
   const agent = `<label>Name your Chief of Staff agent<input name="agentName" required maxlength="60" placeholder="e.g. Atlas" value="${esc(user?.agentName ?? "")}" autocomplete="off"></label><p class="hint">Your agent's name. You can change it any time in your account.</p>`;
   const form = user
-    ? `<form id="enrol-form" class="card form" data-slug="${esc(c.slug)}" data-mode="member"><h2>Confirm your enrolment</h2><p>Signed in as <strong>${esc(user.displayName || user.username || user.npub.slice(0, 16) + "…")}</strong>.</p>${agent}<div class="form-error" role="alert" hidden></div><button class="btn btn-primary btn-block" type="submit">${c.priceCents ? "Continue to card payment" : "Confirm enrolment"}</button></form>`
+    ? `<form id="enrol-form" class="card form" data-slug="${esc(c.slug)}" data-mode="member" data-npub="${esc(user.npub)}" data-auth-method="${esc(authMethod)}"><h2>Confirm your enrolment</h2><p>Signed in as <strong>${esc(user.displayName || user.username || user.npub.slice(0, 16) + "…")}</strong>.</p>${c.courseCredit?.enabled && authMethod !== "nostr" ? `<label>Unlock key for shared service credit<input name="creditPassword" type="password" autocomplete="current-password" required></label>` : ""}${agent}<div class="form-error" role="alert" hidden></div><button class="btn btn-primary btn-block" type="submit">${c.priceCents ? "Continue to card payment" : "Confirm enrolment"}</button></form>`
     : `<form id="enrol-form" class="card form" data-slug="${esc(c.slug)}" data-mode="new"><h2>Create your account</h2>
 <label>Your name<input name="displayName" required maxlength="80" autocomplete="name"></label>
 <label>Username or email<input name="identifier" required maxlength="120" autocomplete="username"></label>
@@ -144,6 +146,7 @@ export function accountPage(user: PageCtx["user"], authMethod = "password") {
   const avatar = user.avatarUrl ? `<img class="profile-avatar" id="profile-avatar" src="${esc(user.avatarUrl)}" alt="" width="64" height="64" referrerpolicy="no-referrer">` : `<span class="profile-avatar profile-avatar-empty" id="profile-avatar" aria-hidden="true">${esc((user.displayName || "?").slice(0, 1).toUpperCase())}</span>`;
   const presets = PRESET_AVATARS.map((g) => `<button class="preset" type="button" data-preset="${esc(presetAvatar(g))}" aria-label="Preset avatar ${esc(g)}"><img src="${esc(presetAvatar(g))}" alt="" width="44" height="44"></button>`).join("");
   return `<section class="wrap section" id="account-root" data-npub="${esc(user.npub)}" data-auth-method="${esc(authMethod)}"><p class="eyebrow">Your account</p><h1>Hello${user.displayName ? ", " + esc(user.displayName) : ""}</h1>
+<div id="credits-root" class="card" aria-live="polite"></div>
 <div class="two">
 <div class="card form"><h2>Profile</h2><div class="profile-head">${avatar}<p class="muted small" id="profile-sync">Your name and picture sync with your Nostr profile (kind 0).</p></div>
 <form id="profile-form" class="form-inner"><label>Display name<input name="displayName" maxlength="80" value="${esc(user.displayName)}"></label><label>Avatar image URL<input name="avatarUrl" maxlength="500" inputmode="url" placeholder="https://…" value="${user.avatarUrl.startsWith("data:") ? "" : esc(user.avatarUrl)}"></label>
@@ -178,9 +181,15 @@ export function accountPage(user: PageCtx["user"], authMethod = "password") {
 
 export function adminPage(user: PageCtx["user"]) {
   if (!user?.isAdmin) return `<section class="wrap section narrow"><div class="card form"><p class="eyebrow">Admin</p><h1>Admin sign in</h1><p>Sign in with your Nostr key to continue.${user ? " You are signed in, but not as an admin npub." : ""}</p><button class="btn btn-primary" type="button" data-nostr-login>Sign in with Nostr extension</button><div class="form-error" id="nostr-error" role="alert" hidden></div></div></section>`;
-  return `<section class="wrap section"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Training admin</h1></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><div id="admin-root" aria-live="polite">Loading…</div></section>`;
+  return `<section class="wrap section" id="admin-identity" data-npub="${esc(user.npub)}" data-auth-method="nostr"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Training admin</h1></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="balances" role="tab">Account balances</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><div id="admin-root" aria-live="polite">Loading…</div></section>`;
 }
 
 export function notFoundPage() {
   return `<section class="wrap section narrow"><div class="card form"><h1>Not found</h1><p class="muted">We couldn't find that page.</p><a class="btn btn-primary" href="/courses">See courses</a></div></section>`;
+}
+
+function courseCreditOffer(c: CohortV) {
+  if (!c.courseCredit) return "";
+  if (!c.courseCredit.enabled) return `<p class="notice notice-warn">Course service credit is not activated. This offer cannot be checked out yet.</p>`;
+  return `<p class="notice">Includes USD ${((c.courseCredit.allowanceUsdCents ?? 0) / 100).toFixed(2)} shared service credit, separate from the course price/currency. Purchased credit has no expiry and starts on verified payment. Hosting introduction starts at workspace activation. Refunds and disputes withhold credit proportionally to the course payment.</p>`;
 }

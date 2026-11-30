@@ -65,7 +65,7 @@ describe("NStack isolation and authorization", () => {
   test("schema install is idempotent and a changed migration is refused (checksummed, append-only)", async () => {
     const { s } = await ready();
     await s.nstack.nstack.migrate(MIGRATIONS);
-    expect(s.fake.migrations.length).toBe(1);
+    expect(s.fake.migrations.length).toBe(MIGRATIONS.length);
     await expect(s.nstack.nstack.migrate([{ ...MIGRATIONS[0], sql: MIGRATIONS[0].sql + "\n-- edited", checksum: MIGRATIONS[0].checksum }])).rejects.toMatchObject({ status: 400 });
   });
 

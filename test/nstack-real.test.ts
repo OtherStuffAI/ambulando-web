@@ -50,7 +50,7 @@ d("real NStack app-db contract", () => {
   test("schema installs idempotently under NStack's migration rules", async () => {
     await boot(); await boot();
     const m = await ns.migrations();
-    expect(m.migrations.map((x) => x.version)).toEqual(["0001_initial"]);
+    expect(m.migrations.map((x) => x.version)).toEqual(["0001_initial", "0002_course_credit_bindings"]);
   });
 
   test("full site flow on the real service: stripe config, cohort, signup, payment, restart", async () => {

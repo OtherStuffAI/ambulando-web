@@ -111,7 +111,29 @@ CREATE TABLE import_runs (
 );
 `;
 
-export const MIGRATIONS = [{ version: "0001_initial", sql: V1 }].map((m) => ({ ...m, checksum: `sha256:${sha256Hex(m.sql)}` }));
+const V2 = `
+CREATE TABLE course_credit_offers (
+  id text PRIMARY KEY,
+  offer_version text NOT NULL
+);
+CREATE TABLE course_credit_enrolments (
+  id text PRIMARY KEY,
+  owner_npub text NOT NULL,
+  offer_version text NOT NULL,
+  terms_json text NOT NULL,
+  checkout_key text NOT NULL,
+  checkout_session_id text,
+  enrollment_ref text NOT NULL,
+  order_id text,
+  account_id text,
+  metadata_json text,
+  funding_state text NOT NULL DEFAULT 'pending',
+  created_at bigint NOT NULL
+);
+CREATE UNIQUE INDEX course_credit_order_uq ON course_credit_enrolments (order_id);
+`;
+
+export const MIGRATIONS = [{ version: "0001_initial", sql: V1 }, { version: "0002_course_credit_bindings", sql: V2 }].map((m) => ({ ...m, checksum: `sha256:${sha256Hex(m.sql)}` }));
 
 /** Idempotent: NStack records checksums per version and refuses a changed version. */
 export async function ensureSchema(db: NstackDb) {

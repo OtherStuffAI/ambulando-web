@@ -1,3 +1,5 @@
+import { creditRequest } from "../shared/credit-request.ts";
+import { initCredits, adminCredits } from "./credits.ts";
 import { canonicalPreset } from "../preset-avatars.ts";
 import { generateSecretKey, getPublicKey } from "applesauce-core/helpers/keys";
 import { npubEncode, nsecEncode } from "applesauce-core/helpers/pointers";
@@ -90,12 +92,24 @@ loginForm?.addEventListener("submit", async (e) => {
       const r = await api("/api/auth/login", { method: "POST", body: { identifier: d.identifier, password: d.password } });
       // Restore: decrypt the backed-up nsec locally to confirm it matches the account npub.
       if (r.backup) {
-        try { await decryptNsec(r.backup, d.password); } catch { /* shown on account page */ }
+        try {
+          const restored = decode(await decryptNsec(r.backup, d.password));
+          if (restored.type === "nsec") {
+            try { await linkAccountKey(restored.data, r.user.npub); } finally { restored.data.fill(0); }
+          }
+        } catch { /* explicit connect/unlock remains available on account page */ }
       }
       location.href = "/account";
     } catch (err: any) { showError(loginForm, err.message); }
   });
 });
+
+/** Link only with a key the user just legitimately unlocked or created. No workspace or funding. */
+async function linkAccountKey(sk: Uint8Array, npub: string) {
+  if (npubEncode(getPublicKey(sk)) !== npub) throw new Error("Account identity mismatch.");
+  const { base_url } = await api("/api/account/credit-config");
+  if (base_url) await creditRequest(base_url, "/api/v4/onboarding/account", localSigner(sk), { method: "POST", body: {} });
+}
 
 // ---------- Enrol ----------
 const enrolForm = $<HTMLFormElement>("#enrol-form");
@@ -103,23 +117,39 @@ enrolForm?.addEventListener("submit", async (e) => {
   e.preventDefault();
   showError(enrolForm, null);
   await withBusy($("button[type=submit]", enrolForm), async () => {
+    let accountCreated = false;
     try {
       const d = formData(enrolForm);
       const slug = enrolForm.dataset.slug!;
+      let newKey: Uint8Array | undefined;
       let body: Record<string, unknown>;
       if (enrolForm.dataset.mode === "member") body = { agentName: d.agentName };
       else {
         if (d.password !== d.passwordConfirm) throw new Error("Passwords do not match");
         const sk = generateSecretKey();
+        newKey = sk;
         const npub = npubEncode(getPublicKey(sk));
         const backup = await encryptNsec(npub, nsecEncode(sk), d.password);
         body = { displayName: d.displayName, identifier: d.identifier, password: d.password, passwordConfirm: d.passwordConfirm, agentName: d.agentName, backup };
       }
-      const r = await api(`/api/courses/${slug}/enrol`, { method: "POST", body });
+      let r: any;
+      try {
+        r = await api(`/api/courses/${slug}/enrol`, { method: "POST", body });
+        accountCreated = enrolForm.dataset.mode === "new" && !!r.user;
+        if (newKey) await linkAccountKey(newKey, r.user.npub).catch(() => {});
+        if (r.status === "credit_prepare") {
+          const signer = newKey ? localSigner(newKey) : await getSigner(r.user.npub, d.creditPassword);
+          const { base_url } = await api("/api/account/credit-config");
+          if (!base_url) throw new Error("Course credit service is unavailable.");
+          const { terms, ...prepare } = r.credit;
+          const order = await creditRequest(base_url, "/api/v4/onboarding/account/bundles", signer, { method: "POST", body: prepare });
+          r = await api(`/api/enrolments/${r.enrolmentId}/credit-checkout`, { method: "POST", body: { order_id: order.order_id } });
+        }
+      } finally { newKey?.fill(0); }
       if (r.checkoutUrl) location.href = r.checkoutUrl;
       else location.href = r.redirect ?? `/courses/${slug}/enrol/complete`;
     } catch (err: any) {
-      showError(enrolForm, err.message);
+      showError(enrolForm, `${err.message}${accountCreated ? " Your account is saved. Reload this page to retry as a signed-in member." : ""}`);
       // The account may exist even if payment couldn't start; send them to retry as a member.
       if (err.data?.code === "stripe_error") showError(enrolForm, `${err.message}. Your account was created — reload this page to try again.`);
     }
@@ -136,7 +166,7 @@ if (complete) {
       const u = r.user;
       if (r.status === "paid") {
         complete.innerHTML = `<p class="eyebrow">You're in</p><h1>Welcome aboard${u?.displayName ? ", " + esc(u.displayName) : ""}.</h1>
-<p class="muted">Payment received. Your seat is confirmed.</p>
+<p class="muted">Payment received. Your seat is confirmed.</p>${r.courseCredit ? `<p class="notice">Course service credit: USD ${(r.courseCredit.terms.allowance_usd_cents / 100).toFixed(2)} · ${esc(r.courseCredit.status)} by NStack. Purchased credit has no expiry; the hosting introduction starts at workspace activation. Refunds and disputes withhold credit proportionally to the course payment.</p>` : ""}
 <p class="muted small">Your npub</p><div class="mono copyrow"><code>${esc(u?.npub)}</code><button class="btn btn-outline btn-sm" type="button" data-copy="${esc(u?.npub)}">Copy</button></div>
 <p class="muted small">Your Chief of Staff agent</p><p><strong>${esc(u?.agentName)}</strong></p>
 <a class="btn btn-primary" href="/account">Go to your account</a>`;
@@ -153,11 +183,13 @@ if (complete) {
 
 // ---------- Account ----------
 const accountRoot = $("#account-root");
+const signerRoot = accountRoot ?? $("#admin-identity") ?? $("#enrol-form[data-npub]");
 let unlockedSk: Uint8Array | null = null;
+window.addEventListener("pagehide", () => { unlockedSk?.fill(0); unlockedSk = null; });
 let backupBundle: any = null;
 // Fetch independently of enrolments; signing waits for this request, including
 // when setup is opened before the account's other requests finish.
-const backupReady = accountRoot ? api("/api/me/backup").then(({ backup }) => { backupBundle = backup; }) : Promise.resolve();
+const backupReady = signerRoot ? api("/api/me/backup").then(({ backup }) => { backupBundle = backup; }) : Promise.resolve();
 // Keep an early rejection handled until a signing action can show it to the user.
 void backupReady.catch(() => {});
 
@@ -173,12 +205,13 @@ async function unlockAccountKey(npub: string, password: string) {
   }
   unlockedSk?.fill(0);
   unlockedSk = sk;
+  document.dispatchEvent(new Event("account-key-unlocked"));
 }
 
 /** Only the explicitly selected login method may provide this account's signer. */
 async function getSigner(npub: string, password?: string): Promise<UserSigner> {
   const pubkey = hexOf(npub);
-  if (accountRoot?.dataset.authMethod === "nostr") {
+  if (signerRoot?.dataset.authMethod === "nostr") {
     const nostr = (window as any).nostr;
     if (!nostr) throw new Error("Your sign-in extension is unavailable. Sign in again with your extension or password.");
     const signer = extensionSigner(nostr, pubkey);
@@ -249,7 +282,7 @@ if (profile && accountRoot) {
     const { enrolments } = await api("/api/me/enrolments");
     box.innerHTML = enrolments.length
       ? `<div class="table-wrap"><table><thead><tr><th>Course</th><th>Starts</th><th>Status</th><th>Paid</th></tr></thead><tbody>${enrolments.map((x: any) =>
-        `<tr><td><a href="/courses/${esc(x.slug)}">${esc(x.title)}</a><div class="muted small">${esc(x.schedule)}</div></td><td>${esc(x.startDate)}</td><td><span class="status status-${esc(x.status)}">${esc(x.status)}</span></td><td>${x.status === "paid" ? money(x.amountCents, x.currency) : "—"}</td></tr>`).join("")}</tbody></table></div>`
+        `<tr><td><a href="/courses/${esc(x.slug)}">${esc(x.title)}</a><div class="muted small">${esc(x.schedule)}</div>${x.courseCredit ? `<p>USD ${(x.courseCredit.terms.allowance_usd_cents / 100).toFixed(2)} service credit · ${esc(x.courseCredit.status)}</p>` : ""}</td><td>${esc(x.startDate)}</td><td><span class="status status-${esc(x.status)}">${esc(x.status)}</span></td><td>${x.status === "paid" ? money(x.amountCents, x.currency) : "—"}</td></tr>`).join("")}</tbody></table></div>`
       : `You haven't enrolled yet. <a href="/courses">Browse courses</a>.`;
     await backupReady;
     const backup = backupBundle;
@@ -271,6 +304,17 @@ if (profile && accountRoot) {
     }
   })();
   initChiefOfStaff(accountRoot, npub, needsPassword);
+  initCredits($("#credits-root")!, sharedCreditRequest, needsPassword);
+}
+
+async function sharedCreditRequest(path: string, init: { method?: string; body?: unknown } = {}, password?: string) {
+  if (!signerRoot) throw new Error("Sign in required.");
+  const base = document.body.dataset.nstackUrl;
+  if (!base) throw new Error("Shared credit unavailable: NStack is not configured.");
+  const signer = await getSigner(signerRoot.dataset.npub!, password);
+  const result = await creditRequest(base, path, signer, init);
+  if (path === "/api/v4/onboarding/account/summary" && result.owner_npub !== signerRoot.dataset.npub) throw new Error("Shared account owner mismatch.");
+  return result;
 }
 
 // ---------- Chief of Staff wizard ----------
@@ -393,7 +437,7 @@ function initAdmin(root: HTMLElement) {
   const tabs = document.querySelectorAll<HTMLButtonElement>(".tab");
   const select = (name: string) => {
     tabs.forEach((t) => t.setAttribute("aria-selected", String(t.dataset.tab === name)));
-    if (name === "stripe") stripeView(); else cohortList();
+    if (name === "stripe") stripeView(); else if (name === "balances") void adminCredits(root, sharedCreditRequest, api); else cohortList();
   };
   tabs.forEach((t) => t.addEventListener("click", () => select(t.dataset.tab!)));
   select("cohorts");
@@ -409,7 +453,8 @@ ${cohorts.length ? `<div class="table-wrap"><table><thead><tr><th>Cohort</th><th
     root.querySelectorAll<HTMLElement>("[data-signups]").forEach((b) => (b.onclick = () => signups(Number(b.dataset.signups))));
   }
 
-  function cohortForm(c?: any) {
+  async function cohortForm(c?: any) {
+    const creditConfig = await api("/api/admin/course-credit-offers");
     const v = (k: string, d = "") => esc(c?.[k] ?? d);
     root.innerHTML = `<div class="toolbar"><h2>${c ? "Edit cohort" : "Create cohort"}</h2><button class="btn btn-outline" id="back">← Back</button></div>
 <form id="cohort-form" class="card form"><div class="cols cols-2"><label>Title<input name="title" required value="${v("title")}"></label><label>Slug<input name="slug" placeholder="auto from title" value="${v("slug")}"></label></div>
@@ -419,6 +464,7 @@ ${cohorts.length ? `<div class="table-wrap"><table><thead><tr><th>Cohort</th><th
 <div class="cols"><label>Start date<input type="date" name="startDate" value="${v("startDate")}"></label><label>End date<input type="date" name="endDate" value="${v("endDate")}"></label><label>Status<select name="status">${["draft", "published", "archived"].map((s) => `<option ${c?.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></label></div>
 <div class="cols cols-2"><label>Schedule / cadence<input name="schedule" placeholder="4 weeks · Live Tuesdays" value="${v("schedule")}"></label><label>Location / format<input name="location" placeholder="Online + Ambulando Cohort Workspace" value="${v("location")}"></label></div>
 <div class="cols"><label>Price<input type="number" step="0.01" min="0" name="priceDollars" required value="${c ? (c.priceCents / 100).toFixed(2) : "495.00"}"></label><label>Currency<select name="currency">${["aud", "usd", "eur", "gbp", "nzd", "cad"].map((s) => `<option value="${s}" ${(c?.currency ?? "aud") === s ? "selected" : ""}>${s.toUpperCase()}</option>`).join("")}</select></label><label>Capacity (seats)<input type="number" min="1" name="capacity" required value="${v("capacity", "20")}"></label></div>
+<label>Service credit offer<select name="creditOfferVersion"><option value="">No bundled service credit</option>${creditConfig.offers.map((o: any) => `<option value="${esc(o.version)}" ${c?.courseCredit?.version === o.version ? "selected" : ""}>${esc(o.version)} · USD ${(o.allowance_usd_cents / 100).toFixed(2)} service credit · course ${esc(o.gross_currency)} ${(o.gross_amount_cents / 100).toFixed(2)}</option>`).join("")}</select></label><p class="hint">${creditConfig.enabled ? "Only registered, price-matched offers can be used. Terms freeze at enrolment." : "Course service credit is not activated. Commercial terms and backend issuer setup are required before checkout can include credit."}</p>
 ${c ? `<p class="muted small">${c.enrolled} seat(s) paid so far.</p>` : ""}
 <div class="form-error" role="alert" hidden></div><div class="form-ok" role="status" hidden></div><div><button class="btn btn-primary" type="submit">${c ? "Save changes" : "Create cohort"}</button></div></form>`;
     $("#back")!.onclick = cohortList;

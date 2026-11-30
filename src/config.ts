@@ -1,3 +1,4 @@
+import { validateCreditOffers, type CourseCreditOffer } from "./course-credit.ts";
 import { decodePointer } from "applesauce-core/helpers";
 import { parseRelays } from "./shared/nostr-profile.ts";
 
@@ -16,6 +17,8 @@ export interface NstackSettings {
 }
 
 export interface Config {
+  courseCreditEnabled: boolean;
+  courseCreditOffers: CourseCreditOffer[];
   /** NStack namespace this site stores everything in. */
   nstack?: NstackSettings;
   adminNpubs: string[];
@@ -51,6 +54,8 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     appSlug: env.NSTACK_APP_SLUG ?? "ambulando_web",
   } : undefined);
   return {
+    courseCreditEnabled: overrides.courseCreditEnabled ?? env.COURSE_CREDIT_ENABLED === "true",
+    courseCreditOffers: validateCreditOffers(overrides.courseCreditOffers ?? JSON.parse(env.COURSE_CREDIT_OFFERS ?? "[]")),
     nstack,
     adminNpubs,
     adminPubkeys,

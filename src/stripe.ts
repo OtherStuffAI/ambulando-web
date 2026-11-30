@@ -2,6 +2,8 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 export interface CheckoutParams {
   enrolmentId: number;
+  clientReferenceId?: string;
+  metadata?: Record<string, string>;
   cohortTitle: string;
   amountCents: number;
   currency: string;
@@ -13,6 +15,8 @@ export interface CheckoutParams {
 
 export interface CheckoutSession {
   id: string;
+  currency?: string;
+  metadata?: Record<string, string>;
   url?: string | null;
   status?: string | null; // open | complete | expired
   payment_status?: string | null; // paid | unpaid | no_payment_required
@@ -64,12 +68,13 @@ export const realStripe: StripeFactory = (secretKey) => {
           "line_items[0][price_data][currency]": p.currency,
           "line_items[0][price_data][unit_amount]": p.amountCents,
           "line_items[0][price_data][product_data][name]": p.cohortTitle,
-          client_reference_id: String(p.enrolmentId),
+          client_reference_id: p.clientReferenceId ?? String(p.enrolmentId),
           customer_email: p.customerEmail,
           success_url: p.successUrl,
           cancel_url: p.cancelUrl,
           expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
           "metadata[enrolment_id]": String(p.enrolmentId),
+          ...Object.fromEntries(Object.entries(p.metadata ?? {}).map(([k, v]) => [`metadata[${k}]`, v])),
         }),
         p.idempotencyKey,
       ),

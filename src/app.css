@@ -157,3 +157,8 @@ nav a.nav-user{display:inline-flex;align-items:center;gap:8px}
 .preset{padding:0;border:2px solid transparent;border-radius:50%;background:none;cursor:pointer}.preset:hover,.preset:focus-visible{border-color:var(--lav)}
 .preset img{display:block;border-radius:50%}
 .avatar-preview img{width:96px;height:96px;border-radius:50%;object-fit:cover;border:1px solid var(--line-2);margin-top:8px}
+
+#credits-root{margin-bottom:24px}
+#credits-root .stat b,[data-detail] .stat b{font-size:clamp(1.1rem,2vw,1.8rem);overflow-wrap:anywhere}
+#credits-root dd,[data-detail] dd,[data-detail] h3{overflow-wrap:anywhere}
+@media(max-width:680px){.admin-head{flex-wrap:wrap}.tabs{flex-wrap:wrap;border-radius:16px}}

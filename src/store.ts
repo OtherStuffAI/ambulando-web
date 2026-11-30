@@ -129,6 +129,13 @@ export class Store {
   /** Compensation for a signup whose seat could not be reserved. Only used on a row created moments ago. */
   deleteUser(id: number) { return this.db.delete("users", String(id)); }
 
+  /** Read-only roster, including users without courses or shared accounts. No identity secrets. */
+  async adminUserPage(after: string | null) {
+    const rows = await this.db.query("users", { select: ["id", "npub", "display_name", "username", "created_at"], where: after ? { id: { gt: after } } : undefined, order: [ORDER_ID], limit: 51 });
+    const users = rows.slice(0, 50).map(r => ({ id: r.id, npub: r.npub, display_name: r.display_name, username: r.username, created_at: r.created_at }));
+    return { users, has_more: rows.length > 50, next_cursor: rows.length > 50 ? users.at(-1)!.id : null };
+  }
+
   // ---------- sessions ----------
   async createSession(tokenHash: string, userId: number, method: "nostr" | "password", expiresAt: number) {
     const now = Date.now();
