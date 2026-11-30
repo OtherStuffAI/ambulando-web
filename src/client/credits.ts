@@ -46,7 +46,7 @@ async function history(root: HTMLElement, request: Request, path: string) {
 }
 
 export function initCredits(root: HTMLElement, request: Request, needsPassword: () => boolean) {
-  root.innerHTML = `<h2>Shared service credit</h2><p>Existing balances and history come from NStack. Cloud monthly usage remaining: unavailable until subscription allowances are activated. Overflow Credits are a separate purchase; checkout amounts are not available yet.</p><form id="credit-connect" class="form"><label data-unlock ${needsPassword() ? "" : "hidden"}>Unlock account key<input name="password" type="password" autocomplete="current-password"></label><p data-credit-error role="alert">${needsPassword() ? "Key locked. Unlock to open or link your shared account." : ""}</p><button class="btn btn-primary">Connect / refresh shared account</button></form><div data-summary></div><div data-topup></div><div data-history></div>`;
+  root.innerHTML = `<h2>Shared service credit</h2><p>Existing balances and history come from NStack. Cloud monthly usage remaining: unavailable while Cloud is coming soon. Overflow Credits will be a separate purchase; we are not accepting payments yet.</p><form id="credit-connect" class="form"><label data-unlock ${needsPassword() ? "" : "hidden"}>Unlock account key<input name="password" type="password" autocomplete="current-password"></label><p data-credit-error role="alert">${needsPassword() ? "Key locked. Unlock to open or link your shared account." : ""}</p><button class="btn btn-primary">Connect / refresh shared account</button></form><div data-summary></div><div data-topup></div><div data-history></div>`;
   const form = root.querySelector<HTMLFormElement>("form")!;
   let loading = false;
   const load = async (password?: string) => {
@@ -96,7 +96,7 @@ function reserveControls(root: HTMLElement, summary: any, request: Request, refr
 
 async function topup(root: HTMLElement, request: Request) {
   try {
-    root.innerHTML = `<h3>Overflow Credits</h3><p>Purchased Overflow Credits carry forward and are spent after monthly Cloud usage. Purchase amounts and checkout are not available yet. Existing purchased credit below retains its recorded terms.</p><button class="btn btn-primary" disabled>Top-up unavailable</button><div data-pending></div>`;
+    root.innerHTML = `<h3>Overflow Credits</h3><p>Purchased Overflow Credits carry forward and are spent after monthly Cloud usage. We are not accepting Overflow payments yet. Existing purchased credit below retains its recorded terms.</p><button class="btn btn-primary" disabled>Top-up unavailable</button><div data-pending></div>`;
     try {
       const p = await request("/api/v4/onboarding/topups");
       root.querySelector("[data-pending]")!.innerHTML = `<h4>Recent top-ups</h4>${(p.credited ?? []).map((x: any) => `<p>${usd(x.amount_usd)} · credited ${esc(x.settled_at)} · ${esc(x.method)}</p>`).join("")}${(p.pending_checkout ?? []).map((x: any) => `<p>${usd((x.amount_cents / 100).toFixed(2))} · card payment awaiting confirmation</p>`).join("")}${(p.pending_lightning ?? []).map((x: any) => `<p>${usd((x.amount_cents / 100).toFixed(2))} · Lightning ${esc(x.state)} · expires ${esc(x.expires_at)}</p>`).join("")}${!(p.credited?.length || p.pending_checkout?.length || p.pending_lightning?.length) ? "<p>No recent top-ups.</p>" : ""}${p.pending_checkout_complete === false ? "<p>More pending card payments exist. Refresh after payment confirmation.</p>" : ""}`;

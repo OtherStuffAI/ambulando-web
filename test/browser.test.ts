@@ -524,7 +524,7 @@ test("Overflow purchases stay unavailable even when legacy test funding is confi
     await button.waitFor();
     expect(await button.isDisabled()).toBe(true);
     expect(await page.locator('[data-topup] [name=amount]').count()).toBe(0);
-    expect(await page.locator('[data-topup]').textContent()).toContain("Purchase amounts and checkout are not available yet");
+    expect(await page.locator('[data-topup]').textContent()).toContain("We are not accepting Overflow payments yet");
     expect(attempts).toHaveLength(0);
     expect(await page.evaluate(() => (window as any).extensionCalls)).toEqual([]);
   });
