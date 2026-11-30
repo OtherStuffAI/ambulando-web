@@ -24,7 +24,7 @@ describe("health, static and pages", () => {
     const { anon } = await setup();
     const r = await anon().get("/health");
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.11.30.4" });
+    expect(await r.json()).toEqual({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.11.30.5" });
   });
   test("landing page, brand assets and nav links", async () => {
     const { anon } = await setup();
@@ -73,7 +73,7 @@ describe("admin auth", () => {
     expect(me.user.isAdmin).toBe(true);
     expect(me.user.npub).toBe(s.adminNpub);
     expect((await s.admin.get("/api/admin/cohorts")).status).toBe(200);
-    expect(await (await s.admin.get("/admin")).text()).toContain("Training admin");
+    expect(await (await s.admin.get("/admin")).text()).toContain("Account and cohort admin");
   });
   test("non-admin npub can sign in but is rejected from admin routes", async () => {
     const s = await setup();
@@ -84,7 +84,7 @@ describe("admin auth", () => {
     expect((await c.get("/api/admin/cohorts")).status).toBe(403);
     expect((await c.get("/api/admin/stripe")).status).toBe(403);
     expect((await s.anon().get("/api/admin/cohorts")).status).toBe(401);
-    expect(await (await c.get("/admin")).text()).not.toContain("Training admin");
+    expect(await (await c.get("/admin")).text()).not.toContain("Account and cohort admin");
   });
   test("challenge is single-use, signature must be valid, kind must match", async () => {
     const s = await setup();

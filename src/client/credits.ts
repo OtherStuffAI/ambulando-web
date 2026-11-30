@@ -46,7 +46,7 @@ async function history(root: HTMLElement, request: Request, path: string) {
 }
 
 export function initCredits(root: HTMLElement, request: Request, needsPassword: () => boolean) {
-  root.innerHTML = `<h2>Shared service credit</h2><p>Credit is shared with NStack hosting and Cloud agents. Top up independently of a course or workspace.</p><form id="credit-connect" class="form"><label data-unlock ${needsPassword() ? "" : "hidden"}>Unlock account key<input name="password" type="password" autocomplete="current-password"></label><p data-credit-error role="alert">${needsPassword() ? "Key locked. Unlock to open or link your shared account." : ""}</p><button class="btn btn-primary">Connect / refresh shared account</button></form><div data-summary></div><div data-topup></div><div data-history></div>`;
+  root.innerHTML = `<h2>Shared service credit</h2><p>Existing balances and history come from NStack. Cloud monthly usage remaining: unavailable until subscription allowances are activated. Overflow Credits are a separate purchase; checkout amounts are not available yet.</p><form id="credit-connect" class="form"><label data-unlock ${needsPassword() ? "" : "hidden"}>Unlock account key<input name="password" type="password" autocomplete="current-password"></label><p data-credit-error role="alert">${needsPassword() ? "Key locked. Unlock to open or link your shared account." : ""}</p><button class="btn btn-primary">Connect / refresh shared account</button></form><div data-summary></div><div data-topup></div><div data-history></div>`;
   const form = root.querySelector<HTMLFormElement>("form")!;
   let loading = false;
   const load = async (password?: string) => {
@@ -96,30 +96,7 @@ function reserveControls(root: HTMLElement, summary: any, request: Request, refr
 
 async function topup(root: HTMLElement, request: Request) {
   try {
-    const c = await request("/api/v4/onboarding/config");
-    const returnUrl = new URL("/account", location.origin).href;
-    const ready = c.onboarding_enabled && c.card?.available && c.card.mode === "test" && c.card.return_urls?.includes(returnUrl);
-    root.innerHTML = `<h3>Top up shared USD credit</h3><p>${ready ? "Card checkout is in test mode. No live funding is offered." : "Card top-up unavailable: provider or approved return URL is not configured."}</p><form class="form"><label>Amount in USD<input name="amount" type="number" min="21" max="10000" step="0.01" value="21" required></label><button class="btn btn-primary" ${ready ? "" : "disabled"}>${ready ? "Continue to test checkout" : "Top-up unavailable"}</button><p data-error role="alert"></p></form><div data-pending></div>`;
-    const form = root.querySelector<HTMLFormElement>("form")!;
-    let attempt: { amount: number; key: string } | null = null;
-    form.onsubmit = async e => {
-      e.preventDefault();
-      const button = form.querySelector<HTMLButtonElement>("button")!;
-      button.disabled = true;
-      try {
-        if (!ready) throw new Error("Top-up unavailable.");
-        const raw = String(new FormData(form).get("amount"));
-        const cents = Math.round(Number(raw) * 100);
-        if (!/^\d+(?:\.\d{1,2})?$/.test(raw) || !Number.isSafeInteger(cents) || cents < 2100 || cents > 1000000) throw new Error("Enter USD 21.00–10,000.00.");
-        if (attempt && attempt.amount !== cents) throw new Error("An earlier checkout may be pending. Refresh and review pending top-ups before changing the amount.");
-        attempt ??= { amount: cents, key: crypto.randomUUID() };
-        const result = await request("/api/v4/onboarding/topups/checkout", { method: "POST", body: { amount_cents: cents, return_url: returnUrl, idempotency_key: attempt.key } });
-        const url = new URL(result.checkout_url);
-        if (url.protocol !== "https:" || url.hostname !== "checkout.stripe.com" || result.mode !== "test") throw new Error("Unsupported checkout destination.");
-        location.assign(url.href);
-      } catch (e: any) { form.querySelector("[data-error]")!.textContent = e.message; }
-      finally { button.disabled = !ready; }
-    };
+    root.innerHTML = `<h3>Overflow Credits</h3><p>Purchased Overflow Credits carry forward and are spent after monthly Cloud usage. Purchase amounts and checkout are not available yet. Existing purchased credit below retains its recorded terms.</p><button class="btn btn-primary" disabled>Top-up unavailable</button><div data-pending></div>`;
     try {
       const p = await request("/api/v4/onboarding/topups");
       root.querySelector("[data-pending]")!.innerHTML = `<h4>Recent top-ups</h4>${(p.credited ?? []).map((x: any) => `<p>${usd(x.amount_usd)} · credited ${esc(x.settled_at)} · ${esc(x.method)}</p>`).join("")}${(p.pending_checkout ?? []).map((x: any) => `<p>${usd((x.amount_cents / 100).toFixed(2))} · card payment awaiting confirmation</p>`).join("")}${(p.pending_lightning ?? []).map((x: any) => `<p>${usd((x.amount_cents / 100).toFixed(2))} · Lightning ${esc(x.state)} · expires ${esc(x.expires_at)}</p>`).join("")}${!(p.credited?.length || p.pending_checkout?.length || p.pending_lightning?.length) ? "<p>No recent top-ups.</p>" : ""}${p.pending_checkout_complete === false ? "<p>More pending card payments exist. Refresh after payment confirmation.</p>" : ""}`;
@@ -128,7 +105,7 @@ async function topup(root: HTMLElement, request: Request) {
 }
 
 export async function adminCredits(root: HTMLElement, request: Request, roster: (path: string) => Promise<any>) {
-  root.innerHTML = `<h2>All website users · shared USD credit</h2><p>Balances and transaction history come from NStack. Accounts are matched to website users by their Nostr identity.</p><button class="btn btn-outline" data-refresh>Refresh balances</button> <button class="btn btn-outline" data-initialize disabled>Initialize missing credit accounts</button><p data-init-status role="status"></p><p data-error role="alert"></p><div data-users></div><button class="btn btn-outline" data-users-more hidden>More website users</button><div data-detail></div>`;
+  root.innerHTML = `<h2>All website users · shared USD credit</h2><p>Cloud subscriptions and monthly allowance balances are unavailable. Cohort enrolments do not provision workspaces.</p><p>Balances and transaction history come from NStack. Accounts are matched to website users by their Nostr identity.</p><button class="btn btn-outline" data-refresh>Refresh balances</button> <button class="btn btn-outline" data-initialize disabled>Initialize missing credit accounts</button><p data-init-status role="status"></p><p data-error role="alert"></p><div data-users></div><button class="btn btn-outline" data-users-more hidden>More website users</button><div data-detail></div>`;
   const error = root.querySelector("[data-error]")!;
   const button = root.querySelector<HTMLButtonElement>("[data-refresh]")!;
   const more = root.querySelector<HTMLButtonElement>("[data-users-more]")!;

@@ -602,7 +602,8 @@ export async function createApp(opts: AppOptions = {}) {
       if (m === "POST") {
         const b = await body(req);
         const c = parseCohort(b);
-        courseCredits.validateSelection(c, String(b.creditOfferVersion ?? ""));
+        if (b.creditOfferVersion) throw new HttpError(400, "Historical service-credit offers cannot be selected for new cohorts.");
+        courseCredits.validateSelection(c, "");
         // The unique slug index decides concurrent creates.
         const created = await store.createCohort(c);
         if (!created) throw new HttpError(409, "A cohort with that slug already exists");
@@ -618,7 +619,9 @@ export async function createApp(opts: AppOptions = {}) {
       if (m === "PUT" || m === "PATCH") {
         const b = await body(req);
         const c = parseCohort(b, cur);
-        const creditVersion = String(b.creditOfferVersion ?? await courseCredits.selection(cur.id) ?? "");
+        const existingVersion = await courseCredits.selection(cur.id) ?? "";
+        const creditVersion = String(b.creditOfferVersion ?? existingVersion);
+        if (creditVersion !== existingVersion) throw new HttpError(400, "Historical service-credit selection is preserved and cannot be changed.");
         courseCredits.validateSelection(c, creditVersion);
         const clash = await cohortBySlug(c.slug);
         if (clash && clash.id !== cur.id) throw new HttpError(409, "A cohort with that slug already exists");

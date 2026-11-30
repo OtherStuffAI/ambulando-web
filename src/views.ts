@@ -1,3 +1,4 @@
+import { PETE_NPUB } from "./config.ts";
 import { PRESET_AVATARS, presetAvatar, canonicalPreset } from "./preset-avatars.ts";
 export { presetAvatar } from "./preset-avatars.ts";
 export interface PageCtx {
@@ -38,7 +39,7 @@ export function renderPage(title: string, page: string, body: string, ctx: PageC
     u ? `<button class="link-btn" data-logout type="button">Sign out</button>` : "",
   ].join("");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · Ambulando</title><meta name="description" content="Ambulando training cohorts: put AI agents to work and stay sane.">
+<title>${esc(title)} · Ambulando</title><meta name="description" content="Ambulando Cloud, onboarding cohorts and shared work with people and agents.">
 <meta name="theme-color" content="#000000"><meta property="og:title" content="${esc(title)} · Ambulando"><meta property="og:image" content="/assets/brand/passage-social.png">
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/brand/passage-32.png"><link rel="icon" type="image/png" sizes="16x16" href="/assets/brand/passage-16.png"><link rel="apple-touch-icon" sizes="180x180" href="/assets/brand/passage-180.png"><link rel="icon" type="image/png" sizes="192x192" href="/assets/brand/passage-192.png">
 <link rel="stylesheet" href="/_app/app.css"><script type="module" src="/_app/client.js"></script></head>
@@ -60,11 +61,21 @@ function seatsLabel(c: CohortV) {
   return `<span class="pill">${c.seatsLeft} of ${c.capacity} seats open</span>`;
 }
 
+/** Offer presentation only: purchases never imply a provisioned workspace. */
+export function commercialOffers() {
+  return `<section class="wrap section" id="offers"><div class="sec-head"><p class="eyebrow">Choose your next step</p><h2>One workspace. Useful work.</h2><p>Cloud, training and extra usage are separate purchases.</p></div><div class="grid">
+<article class="card"><h3>Ambulando Cloud</h3><p class="price">US$50 <span class="small">/ month</span></p><p>One hosted NStack workspace, up to 5GB storage and US$50 of customer-priced monthly agent usage.</p><p>The monthly allowance is used first and expires at renewal. Purchased Overflow Credits carry forward.</p><p class="notice">Cloud checkout and automatic workspace provisioning are not available yet.</p><button class="btn btn-outline" disabled>Cloud purchase unavailable</button></article>
+<article class="card"><h3>Ambulando Onboarding Cohort</h3><p class="price">US$200</p><p>A separate training cohort and event purchase. Choose an administrator-published cohort for dates, capacity and enrolment.</p><p>Cloud hosting and agent usage are purchased separately.</p><a class="btn btn-primary" href="/courses">Browse cohorts</a></article>
+<article class="card"><h3>Ambulando Enterprise</h3><p class="price">Contact for sizing</p><p>Discuss your team, storage, usage and implementation needs.</p><a class="btn btn-outline" href="nostr:${PETE_NPUB}">Contact Pete on Nostr</a></article>
+<article class="card"><h3>Overflow Credits</h3><p>Additional agent usage purchased separately. Monthly Cloud allowance is spent first; purchased Overflow Credits carry forward.</p><p class="notice">Purchase amounts and checkout are not available yet.</p><button class="btn btn-outline" disabled>Overflow purchase unavailable</button></article></div></section>`;
+}
+
 export function homePage() {
   const shot = (f: string, t: string, d: string, alt: string, wide = false) => `<figure class="shot${wide ? " wide" : ""}"><img src="/assets/${f}" alt="${esc(alt)}" loading="lazy"><figcaption><b>${esc(t)}</b>${esc(d)}</figcaption></figure>`;
   return `<section class="home-hero"><div class="wrap"><div class="hero-mark"><img src="/assets/brand/passage-app.png" width="40" height="40" alt=""><span>Solvitur Ambulando</span></div>
 <h1>Work with AI. <em>Stay sane.</em></h1><p class="lead">Think out loud with your agents. Ambulando turns the conversation into tasks, documents and tools in one shared workspace that keeps you grounded as it grows.</p>
-<div class="cta-row"><a class="btn btn-primary btn-lg" href="/courses">Join a cohort <span class="arr" aria-hidden="true">→</span></a><a class="btn btn-outline btn-lg" href="/login">Sign in</a></div></div></section>
+<div class="cta-row"><a class="btn btn-primary btn-lg" href="#offers">Explore offers <span class="arr" aria-hidden="true">→</span></a><a class="btn btn-outline btn-lg" href="/login">Sign in</a></div></div></section>
+${commercialOffers()}
 <div class="strip"><div class="wrap"><span>Your direction</span><span>Your agents</span><span>Your data</span><span>Powered by NStack</span></div></div>
 <section class="wrap section" id="product"><div class="sec-head"><p class="eyebrow">A home for the work</p><h2>Mostly, you just talk.</h2><p>Start with a conversation in a channel. Your agent tracks the work through tasks, updates and documents.</p></div>
 <div class="shots">${shot("workspace-thread.png", "Conversation", "Talk the brief through with your agent, share a voice note and agree the next step.", "Ambulando conversation thread with human and agent dialogue", true)}${shot("workspace-tasks.png", "Task board", "See what is moving, what needs review and what comes next.", "Ambulando task board grouped by state")}${shot("workspace-task-detail.png", "Task review", "Inspect progress comments and follow the linked document.", "Ambulando task review with progress comments")}${shot("workspace-document.png", "Documents", "Review imagery, tables and human and agent feedback side by side.", "Ambulando document review", true)}</div>
@@ -86,7 +97,7 @@ export function homePage() {
 export function catalogPage(courses: CohortV[]) {
   const cards = courses.map((c) => `<article class="card course-card"><div class="card-top"><p class="eyebrow">Cohort${c.startDate ? " · " + esc(fmtDate(c.startDate)) : ""}</p><h2><a href="/courses/${esc(c.slug)}">${esc(c.title)}</a></h2><p class="lead">${esc(c.tagline)}</p><div class="badges">${badges(c)}</div></div>
 <div class="card-foot"><div><span class="price">${esc(money(c.priceCents, c.currency))}</span> ${c.priceCents ? `<span class="muted small">${esc(c.currency.toUpperCase())}</span>` : ""}</div>${seatsLabel(c)}<a class="btn btn-primary" href="/courses/${esc(c.slug)}">View course</a></div></article>`).join("");
-  return `<section class="hero hero-sm"><div class="wrap"><p class="eyebrow">Training</p><h1>Learn to work with <em>your agents.</em></h1><p class="lead">Small live cohorts for people who want AI doing real work, with their head still on straight.</p></div></section>
+  return `<section class="hero hero-sm"><div class="wrap"><p class="eyebrow">Training</p><h1>Learn to work with <em>your agents.</em></h1><p class="lead">Onboarding Cohort is a separate US$200 training and event offer. Published cohorts below show their actual booking terms; existing cohorts may retain earlier prices. Cloud hosting and agent usage are separate.</p></div></section>
 <section class="wrap section"><div class="grid">${cards || `<div class="empty card"><h2>No cohorts open right now</h2><p class="muted">New cohorts are announced here. Check back soon.</p></div>`}</div></section>`;
 }
 
@@ -146,6 +157,7 @@ export function accountPage(user: PageCtx["user"], authMethod = "password") {
   const avatar = user.avatarUrl ? `<img class="profile-avatar" id="profile-avatar" src="${esc(user.avatarUrl)}" alt="" width="64" height="64" referrerpolicy="no-referrer">` : `<span class="profile-avatar profile-avatar-empty" id="profile-avatar" aria-hidden="true">${esc((user.displayName || "?").slice(0, 1).toUpperCase())}</span>`;
   const presets = PRESET_AVATARS.map((g) => `<button class="preset" type="button" data-preset="${esc(presetAvatar(g))}" aria-label="Preset avatar ${esc(g)}"><img src="${esc(presetAvatar(g))}" alt="" width="44" height="44"></button>`).join("");
   return `<section class="wrap section" id="account-root" data-npub="${esc(user.npub)}" data-auth-method="${esc(authMethod)}"><p class="eyebrow">Your account</p><h1>Hello${user.displayName ? ", " + esc(user.displayName) : ""}</h1>
+<div class="card"><h2>Your Cloud plan</h2><p>Monthly usage remaining: unavailable. Cloud subscription checkout, renewal allowances and automatic workspace provisioning are not activated. Your account and training enrolment do not create a hosted workspace.</p><a href="/#offers">View offers and availability</a></div>
 <div id="credits-root" class="card" aria-live="polite"></div>
 <div class="two">
 <div class="card form"><h2>Profile</h2><div class="profile-head">${avatar}<p class="muted small" id="profile-sync">Your name and picture sync with your Nostr profile (kind 0).</p></div>
@@ -181,7 +193,7 @@ export function accountPage(user: PageCtx["user"], authMethod = "password") {
 
 export function adminPage(user: PageCtx["user"]) {
   if (!user?.isAdmin) return `<section class="wrap section narrow"><div class="card form"><p class="eyebrow">Admin</p><h1>Admin sign in</h1><p>Sign in with your Nostr key to continue.${user ? " You are signed in, but not as an admin npub." : ""}</p><button class="btn btn-primary" type="button" data-nostr-login>Sign in with Nostr extension</button><div class="form-error" id="nostr-error" role="alert" hidden></div></div></section>`;
-  return `<section class="wrap section" id="admin-identity" data-npub="${esc(user.npub)}" data-auth-method="nostr"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Training admin</h1></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="balances" role="tab">Account balances</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><div id="admin-root" aria-live="polite">Loading…</div></section>`;
+  return `<section class="wrap section" id="admin-identity" data-npub="${esc(user.npub)}" data-auth-method="nostr"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Account and cohort admin</h1><p>New Onboarding Cohort offer: US$200 for training and event access, separate from Cloud. Existing enrolments and financial records retain their terms. Cloud subscriptions, monthly allowances and workspace provisioning are unavailable.</p></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="balances" role="tab">Account balances</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><div id="admin-root" aria-live="polite">Loading…</div></section>`;
 }
 
 export function notFoundPage() {

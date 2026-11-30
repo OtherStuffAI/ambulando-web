@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "bun scripts/build.ts",
     "start": "bun src/server.ts",
     "dev": "bun --watch src/server.ts",
     "test": "bun test ./test"

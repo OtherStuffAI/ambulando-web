@@ -97,8 +97,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--lav);box
 .copyrow{display:flex;align-items:center;gap:12px;background:var(--bg-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:10px 12px}.copyrow code{flex:1;min-width:0}
 .signin-mark{display:block;border-radius:14px;background:#fff;margin-bottom:8px}
 /* admin */
-.admin-head{display:flex;justify-content:space-between;align-items:end;gap:24px;flex-wrap:wrap;margin-bottom:28px}
-.tabs{display:flex;gap:4px;background:var(--card);padding:5px;border-radius:999px;border:1px solid var(--line)}
+.admin-head>div{min-width:0;max-width:100%}.admin-head{display:flex;justify-content:space-between;align-items:end;gap:24px;flex-wrap:wrap;margin-bottom:28px}
+.tabs{display:flex;max-width:100%;flex-wrap:wrap;gap:4px;background:var(--card);padding:5px;border-radius:999px;border:1px solid var(--line)}
 .tab{background:none;border:0;color:var(--muted);padding:9px 20px;border-radius:999px;cursor:pointer;font:700 .88rem var(--font);transition:background .2s,color .2s}.tab:hover{color:#fff}.tab[aria-selected="true"]{background:#fff;color:#000}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px;margin:20px 0}.stat{background:var(--bg-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:18px 20px}.stat b{display:block;font:900 1.8rem var(--head)}.stat span{color:var(--muted);font-size:.8rem}
 .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r-sm)}
@@ -134,7 +134,7 @@ table{width:100%;border-collapse:collapse;font-size:.88rem}th,td{text-align:left
 details{border-bottom:1px solid var(--line);padding:20px 0}summary{cursor:pointer;font:700 1.1rem var(--head);list-style:none;display:flex;justify-content:space-between;gap:16px}summary::after{content:"+";color:var(--warm);font-size:1.4rem;line-height:1}details[open] summary::after{content:"–"}details p{color:var(--muted);max-width:70ch}
 @media (max-width:900px){.detail,.narrow-grid,.two{grid-template-columns:1fr}.buy{position:static}.cols,.row,.cols-2{grid-template-columns:1fr}.grid{grid-template-columns:1fr}.hero{padding-top:56px}nav{gap:2px;font-size:.85rem}nav a{padding:7px 10px}
   .shot,.shot.wide,.bento .card,.bento .card.span3,.bento .card.span4{grid-column:span 6}.home-hero{padding-top:64px}}
-@media (max-width:520px){.wrap{width:calc(100% - 32px)}.brand span{display:none}.card{padding:22px}.btn-lg{width:100%}}
+@media (max-width:520px){.wrap{width:calc(100% - 32px)}.brand span{display:none}.bar{gap:12px}nav{min-width:0;flex-wrap:wrap;justify-content:flex-end}.card{padding:22px}.btn-lg{width:100%}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 /* nostr profile + Chief of Staff wizard */
 nav a.nav-user{display:inline-flex;align-items:center;gap:8px}

@@ -1,35 +1,23 @@
 # Ambulando web
 
-The approved Ambulando marketing v7, packaged as a static Nginx website for CapRover. No runtime secrets, database, package installation or build tooling is needed.
+The Ambulando marketing and account website runs as a Bun service backed by its own NStack app namespace. It is separate from the collaboration web client.
 
-## CapRover setup
+## Build and deployment
 
-- Repository: `https://github.com/OtherStuffAI/ambulando-web.git`
-- Build branch: `deployed`
-- Captain definition: `/captain-definition` at repository root (schema 2).
-- Container HTTP port: **80**.
-- Enable HTTPS on your chosen domain. No persistent directories are needed; see the app section below for required environment variables.
-- Check `/health`, `/`, stylesheet and image loading after deployment.
+- Repository: `https://github.com/OtherStuffAI/ambulando-web.git`; source branch `main`.
+- CapRover reads `captain-definition`, which selects the root Dockerfile.
+- Docker installs production dependencies and starts `bun src/server.ts` on port **80**. This is a Bun application, not a static Nginx site.
+- `bun run build` validates and emits the production browser bundle into ignored `tmp/build/`. The running service bundles the same entrypoint once in memory.
+- `docker build -t ambulando-web:<candidate> .` prepares a deployable image. Runtime needs the NStack app key and secret-sealing passphrase described below; never bake these into an image.
+- Health is `/health`; verify its source build, pages, styles and browser flows after an authorized replacement.
 
-## Local container
+Build and push of tested source do not activate the website. Review the exact commit/image and current hosting configuration before deployment. The historical `deployed` branch may be used by hosting; verify the active wiring before advancing it. Shared NStack and other managed services require their own explicit restart authority.
 
-```sh
-docker build -t ambulando-web .
-docker run --rm -p 8080:80 ambulando-web
-```
+## Approved commercial offer
 
-Open `http://localhost:8080/`. `/health` identifies artifact version v7. Missing paths return 404.
+Cloud is US$50/month for one hosted NStack workspace, up to 5GB storage and US$50 customer-priced monthly agent usage. Monthly allowance is spent first and expires at renewal. Purchased Overflow Credits carry forward and are a separate sale item; purchase amounts/minimums are not set. Onboarding Cohort is a separate US$200 training/event purchase using administrator-managed cohorts. Enterprise is contact-for-sizing.
 
-## Review and release
-
-The page, styles, scripts and product assets in `public/` are byte-for-byte identical to the approved private artifact. Private review attachment files are excluded:
-https://pale-log-tank.rick.runwingman.com/artifacts/Wingman_Suite/ambulando-marketing/v7/
-
-Preserve that surface for comments and direction. Create new artifact versions for later review rounds, then copy the approved files into `public/` so the website and review version stay aligned. Artifact review controls are added by the Artifact WApp, not shipped with this website.
-
-Develop on `main`, validate and push it, then fast-forward `deployed` from `main` and push `deployed`. Return to `main`. Avoid merge commits, resets, rebases and force pushes in the deployment path.
-
-The hero retains a labelled product-video placeholder until a video URL is supplied. Product screenshots use isolated sample data; the business/time example is illustrative. See `public/source-notes.md` for provenance and claim boundaries.
+The website presents these terms with unavailable Cloud and Overflow purchase controls. Current shared NStack account contracts do not implement Cloud subscription lifecycle, expiring monthly buckets or allowance-first spend ordering. No website ledger substitutes for them. Cohort booking and paid enrolment are implemented; they do not provision a personal hosted workspace. Existing cohorts, paid enrolments, encrypted identities and financial history are preserved. New empty-namespace cohort seed and new editor defaults use US$200; existing records are never repriced by startup.
 
 ## Training signup app (Bun + NStack + Applesauce)
 
@@ -67,7 +55,7 @@ bun scripts/import-sqlite.ts --rollback ./import-manifest.json
 
 ### Browser signer regression tests
 
-`bun test test/browser.test.ts` runs the real bundled client in headless Chrome with an isolated browser context, in-memory NStack and Stripe fixtures, and a local WebSocket relay. Install Google Chrome, or run `bunx playwright install chromium` and use `BROWSER_CHANNEL=chromium bun test ./test`. No production credentials, network relays or paid accounts are used. Browser contexts, HTTP servers and relays close after each test.
+`bun test ./test/browser.test.ts` runs the real bundled client in headless Chrome with an isolated browser context, in-memory NStack and Stripe fixtures, and a local WebSocket relay. Install Google Chrome, or run `bunx playwright install chromium` and use `BROWSER_CHANNEL=chromium bun test ./test`. No production credentials, network relays or paid accounts are used. Browser contexts, HTTP servers and relays close after each test.
 
 The authenticated session method selects the signer. Password sessions unlock the encrypted account backup locally, verify its public key and keep the secret only in page memory; returning from checkout or reloading requires unlocking again. They never probe an installed NIP-07 extension. Explicit extension sessions check the selected extension identity before signing or encryption, and fail if it changes or is rejected. Editing a Chief of Staff preserves its existing encrypted identity unless key replacement is selected.
 
@@ -77,4 +65,4 @@ The tests cover signup and simulated paid-checkout return, returning login, visi
 
 The six built-in pictures use bounded same-origin `/assets/avatars/preset-1.svg` through `preset-6.svg` routes. The server serves only product-owned SVG markup and accepts only those exact paths for Chief of Staff presets. Exact legacy built-in SVG data URLs normalize to these paths on save; arbitrary SVG data remains rejected. Remote HTTP(S) pictures retain the 500-character limit, and raster data uploads retain the 120,000-character limit. Preset paths stay out of the editable remote URL field when setup reopens.
 
-`bun test test/browser.test.ts` exercises all six preset selections through the bundled browser client and actual server validation, reloads each saved image, and checks that the account, paid enrolment and encrypted agent identity survive. `bun test test/app.test.ts` covers preset assets, legacy normalization, unknown presets, unsafe URLs and size limits.
+`bun test ./test/browser.test.ts` exercises all six preset selections through the bundled browser client and actual server validation, reloads each saved image, and checks that the account, paid enrolment and encrypted agent identity survive. `bun test ./test/app.test.ts` covers preset assets, legacy normalization, unknown presets, unsafe URLs and size limits.

@@ -28,8 +28,12 @@ test("course credit freezes terms, verifies issuer/owner/order bindings, retries
         enrollment_ref: reference, offer_version: offer.version, terms: offer, checkout_metadata: metadata });
     }) as typeof fetch };
   await s.admin.put("/api/admin/stripe", stripeKeys);
-  const created = await s.admin.post("/api/admin/cohorts", { title: "Bundled course", slug: "bundled-course", status: "published", priceCents: 49500, creditOfferVersion: offer.version });
+  const created = await s.admin.post("/api/admin/cohorts", { title: "Bundled course", slug: "bundled-course", status: "published", priceCents: 49500 });
+  const historical = (await (await s.admin.get("/api/admin/cohorts")).json()).cohorts.find((c: any) => c.slug === "bundled-course");
+  if (historical) await s.app.store.db.update("course_credit_offers", String(historical.id), { offer_version: offer.version });
   expect(created.status).toBe(201);
+  expect((await s.admin.put(`/api/admin/cohorts/${historical.id}`, { tagline: "Preserved legacy terms" })).status).toBe(200);
+  expect((await s.admin.put(`/api/admin/cohorts/${historical.id}`, { creditOfferVersion: "" })).status).toBe(400);
   const client = s.anon();
   const prepared = await (await client.post("/api/courses/bundled-course/enrol", input.body)).json();
   expect(prepared.status).toBe("credit_prepare"); expect(s.stripe.created).toBe(0);
@@ -67,18 +71,20 @@ test("course credit freezes terms, verifies issuer/owner/order bindings, retries
 test("course credit is off by default, does not fund existing payments and rejects unregistered or price-mismatched offers", async () => {
   const s = await setup();
   s.app.config.courseCreditOffers = [offer];
+  expect((await s.admin.post("/api/admin/cohorts", { title: "New", slug: "new", priceCents: 49500, creditOfferVersion: offer.version })).status).toBe(400);
   expect(s.app.config.courseCreditEnabled).toBe(false);
   expect((await s.admin.post("/api/admin/cohorts", { title: "Bad", slug: "bad", priceCents: 2100, creditOfferVersion: offer.version })).status).toBe(400);
   expect((await s.admin.post("/api/admin/cohorts", { title: "Bad", slug: "bad", priceCents: 49500, creditOfferVersion: "unregistered" })).status).toBe(400);
   await s.admin.put("/api/admin/stripe", stripeKeys);
-  await s.admin.post("/api/admin/cohorts", { title: "Gated", slug: "gated", status: "published", priceCents: 49500, creditOfferVersion: offer.version });
+  const gated = await (await s.admin.post("/api/admin/cohorts", { title: "Gated", slug: "gated", status: "published", priceCents: 49500 })).json();
+  await s.app.store.db.update("course_credit_offers", String(gated.cohort.id), { offer_version: offer.version });
   const input = await signupBody();
   const result = await s.anon().post("/api/courses/gated/enrol", input.body);
   expect(result.status).toBe(503); expect(s.stripe.created).toBe(0);
   expect(await s.app.store.db.query("course_credit_enrolments")).toEqual([]);
 });
 
-test("selecting a credit offer never backfills an existing paid enrolment", async () => {
+test("new cohorts reject historical allowances and existing paid enrolments remain unchanged", async () => {
   const s = await setup(); await s.admin.put("/api/admin/stripe", stripeKeys);
   const course = await (await s.admin.post("/api/admin/cohorts", { title: "Original", slug: "original", status: "published", priceCents: 49500 })).json();
   const input = await signupBody(), client = s.anon();
@@ -86,7 +92,7 @@ test("selecting a credit offer never backfills an existing paid enrolment", asyn
   const id = new URL(checkout.checkoutUrl).pathname.slice(1); s.stripe.pay(id);
   expect((await client.get(`/api/enrolments/confirm?session_id=${id}`)).status).toBe(200);
   s.app.config.courseCreditEnabled = true; s.app.config.courseCreditOffers = [offer];
-  expect((await s.admin.put(`/api/admin/cohorts/${course.cohort.id}`, { creditOfferVersion: offer.version })).status).toBe(200);
+  expect((await s.admin.put(`/api/admin/cohorts/${course.cohort.id}`, { creditOfferVersion: offer.version })).status).toBe(400);
   const confirmed = await (await client.get(`/api/enrolments/confirm?session_id=${id}`)).json();
   expect(confirmed.courseCredit).toBeNull(); expect(confirmed.status).toBe("paid");
   expect(await s.app.store.db.query("course_credit_enrolments")).toEqual([]);

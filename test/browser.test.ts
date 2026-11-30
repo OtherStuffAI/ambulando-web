@@ -501,7 +501,7 @@ test.skipIf(!realCreditFixture)("real shared-ledger browser: password owner, zer
   });
 }, 30000);
 
-test("top-up browser preserves retry key and amount, honors USD bounds and uses configured provider gates", async () => {
+test("Overflow purchases stay unavailable even when legacy test funding is configured", async () => {
   await fixture(async (page, origin, _events, s) => {
     await signup(page, origin);
     const { user } = await accountData(page, "/api/me");
@@ -520,20 +520,12 @@ test("top-up browser preserves retry key and amount, honors USD bounds and uses 
     await page.reload();
     await page.locator('#credit-connect [name=password]').fill("correct horse");
     await page.locator('#credit-connect button').click();
-    const button = page.getByRole("button", { name: "Continue to test checkout", exact: true });
+    const button = page.getByRole("button", { name: "Top-up unavailable", exact: true });
     await button.waitFor();
-    const amount = page.locator('[data-topup] [name=amount]');
-    await amount.fill("20.99"); await button.click(); expect(attempts).toHaveLength(0);
-    await amount.fill("10000.01"); await button.click(); expect(attempts).toHaveLength(0);
-    await amount.fill("21"); await button.click();
-    await page.waitForFunction(() => document.querySelector('[data-topup] [data-error]')?.textContent?.includes("Temporary provider error"));
-    await button.click();
-    await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-topup] button')!.disabled);
-    expect(attempts).toHaveLength(2); expect(attempts[0]).toEqual(attempts[1]);
-    expect(attempts[0]).toMatchObject({ amount_cents: 2100, return_url: origin + "/account" });
-    await amount.fill("22"); await button.click();
-    expect(attempts).toHaveLength(2);
-    expect(await page.locator('[data-topup] [data-error]').textContent()).toContain("earlier checkout may be pending");
+    expect(await button.isDisabled()).toBe(true);
+    expect(await page.locator('[data-topup] [name=amount]').count()).toBe(0);
+    expect(await page.locator('[data-topup]').textContent()).toContain("Purchase amounts and checkout are not available yet");
+    expect(attempts).toHaveLength(0);
     expect(await page.evaluate(() => (window as any).extensionCalls)).toEqual([]);
   });
 }, 30000);
@@ -551,7 +543,8 @@ test.skipIf(!realBundleFixture)("real course purchase: owner prepare, issuer bin
     s.app.config.nstack = { baseUrl: base.origin, ownerNpub: s.nstack.owner, appNpub: s.nstack.nstack.appNpub, appSecret: nsecEncode(s.nstack.appSk) };
     const { cohorts } = await (await s.admin.get("/api/admin/cohorts")).json();
     const course = cohorts.find((c: any) => c.slug === "browser-course");
-    expect((await s.admin.put(`/api/admin/cohorts/${course.id}`, { priceCents: 25600, creditOfferVersion: terms.version })).status).toBe(200);
+    await s.app.store.db.update("course_credit_offers", String(course.id), { offer_version: terms.version });
+    expect((await s.admin.put(`/api/admin/cohorts/${course.id}`, { priceCents: 25600 })).status).toBe(200);
     s.stripe.created = Date.now();
     let session: any, webhook: Promise<Response> | undefined;
     await page.route("https://checkout.stripe.test/**", async route => {
@@ -593,7 +586,8 @@ test.skipIf(!realBundleFixture)("real course purchase: owner prepare, issuer bin
     expect(await page.evaluate(() => (window as any).extensionCalls)).toEqual([]);
     expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
     // A returning password member prepares another course with the same owner key.
-    await s.admin.post("/api/admin/cohorts", { title: "Member course", slug: "member-course", status: "published", priceCents: 25600, creditOfferVersion: terms.version });
+    const member = await (await s.admin.post("/api/admin/cohorts", { title: "Member course", slug: "member-course", status: "published", priceCents: 25600 })).json();
+    await s.app.store.db.update("course_credit_offers", String(member.cohort.id), { offer_version: terms.version });
     await page.goto(origin + "/courses/member-course/enrol");
     await page.locator('[name=creditPassword]').fill("correct horse");
     await page.locator('#enrol-form button[type=submit]').click();
@@ -653,5 +647,34 @@ test.skipIf(!realAdminFixture)("real admin initializes all missing website users
     const after = await creditRequest(base.origin, "/api/v4/onboarding/account/summary", localSigner(ownerKey));
     expect(after.balance_units).toBe(before.balance_units); expect(after.balance_usd).toBe(before.balance_usd);
     expect(await page.locator('[data-users]').textContent()).not.toContain("No credit account found");
+  });
+}, 30000);
+
+
+test("approved offers and capability states remain readable on desktop and mobile", async () => {
+  await fixture(async (page, origin, _events, s) => {
+    for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      await page.goto(origin);
+      const offers = page.locator("#offers");
+      expect(await offers.textContent()).toContain("US$50");
+      expect(await offers.textContent()).toContain("US$200");
+      expect(await offers.textContent()).toContain("up to 5GB");
+      expect(await offers.getByRole("button", { name: "Cloud purchase unavailable" }).isDisabled()).toBe(true);
+      expect(await offers.getByRole("button", { name: "Overflow purchase unavailable" }).isDisabled()).toBe(true);
+      expect(await offers.getByRole("link", { name: "Contact Pete on Nostr" }).getAttribute("href")).toMatch(/^nostr:npub1/);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await offers.getByRole("link", { name: "Browse cohorts" }).click();
+      expect(new URL(page.url()).pathname).toBe("/courses");
+      expect(await page.locator("main").textContent()).toContain("Cloud hosting and agent usage are separate");
+    }
+    await page.context().addCookies([{ name: "amb_session", value: s.admin.cookie.split("=")[1], url: origin }]);
+    await page.goto(origin + "/admin");
+    await page.locator("#new-cohort").waitFor();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.locator("#new-cohort").click();
+    expect(await page.locator('[name="priceDollars"]').inputValue()).toBe("200.00");
+    expect(await page.locator('[name="currency"]').inputValue()).toBe("usd");
+    expect(await page.locator('[name="creditOfferVersion"]').count()).toBe(0);
   });
 }, 30000);
