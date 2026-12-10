@@ -1,0 +1,51 @@
+[package]
+name = "ambulando-ai"
+version = "0.1.0"
+edition = "2021"
+publish = false
+rust-version = "1.85"
+description = "Ambulando managed AI relay (Tinfoil EHBP ciphertext only) and single managed-AI credit ledger"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ambulando-ai"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "macros", "migrate"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+nostr = { version = "=0.45.10", features = ["os-rng"] }
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+bytes = "1"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "ring", "webpki-roots", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tower-service = "0.3"
+webpki-roots = "1"
+futures-util = "0.3"
+tokio-stream = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["server", "http1", "tokio"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

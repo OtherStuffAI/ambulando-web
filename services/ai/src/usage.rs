@@ -1,0 +1,142 @@
+//! Parsing Tinfoil `X-Tinfoil-Usage-Metrics` and pricing it under a frozen retail tariff.
+//! Format (docs.tinfoil.sh proxy guide): `prompt=67,completion=42,total=109,model=gpt-oss-120b,cost_usd=0.000042`,
+//! optional `cached_prompt_tokens`, `uncached_prompt_tokens`, `web_search_calls`, `other_cost_usd`. Parsed as a map.
+
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Usage {
+    pub prompt: i64,
+    pub completion: i64,
+    pub cached_prompt: Option<i64>,
+    pub uncached_prompt: Option<i64>,
+    pub model: String,
+    pub web_search_calls: Option<i64>,
+    pub other_cost_usd: Option<String>,
+    pub cost_usd: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Tariff {
+    pub id: String,
+    pub model: String,
+    pub input: i64,
+    pub cached_input: Option<i64>,
+    pub output: i64,
+    pub max_output_tokens: i32,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Pricing {
+    Charge(i64),
+    /// Usage cannot be priced from the frozen tariff; the call must stay pending.
+    Uncertain(&'static str),
+}
+
+pub fn parse(raw: &str) -> Result<Usage, &'static str> {
+    let mut m = BTreeMap::new();
+    for part in raw.split(',') {
+        let (k, v) = part.trim().split_once('=').ok_or("malformed_usage")?;
+        if m.insert(k.trim().to_string(), v.trim().to_string()).is_some() {
+            return Err("duplicate_usage_field");
+        }
+    }
+    let int = |k: &str| -> Result<Option<i64>, &'static str> {
+        match m.get(k) {
+            None => Ok(None),
+            Some(v) if !v.is_empty() && v.len() <= 15 && v.chars().all(|c| c.is_ascii_digit()) => Ok(Some(v.parse().map_err(|_| "bad_usage_number")?)),
+            Some(_) => Err("bad_usage_number"),
+        }
+    };
+    let prompt = int("prompt")?.ok_or("missing_prompt")?;
+    let completion = int("completion")?.ok_or("missing_completion")?;
+    if let Some(total) = int("total")? {
+        if total != prompt + completion {
+            return Err("usage_total_mismatch");
+        }
+    }
+    let model = m.get("model").filter(|v| !v.is_empty()).ok_or("missing_model")?.clone();
+    Ok(Usage {
+        prompt,
+        completion,
+        cached_prompt: int("cached_prompt_tokens")?,
+        uncached_prompt: int("uncached_prompt_tokens")?,
+        model,
+        web_search_calls: int("web_search_calls")?,
+        other_cost_usd: m.get("other_cost_usd").cloned(),
+        cost_usd: m.get("cost_usd").cloned(),
+    })
+}
+
+pub fn price(u: &Usage, t: &Tariff) -> Pricing {
+    if u.model != t.model {
+        return Pricing::Uncertain("usage_model_mismatch");
+    }
+    if u.web_search_calls.unwrap_or(0) > 0 {
+        return Pricing::Uncertain("unpriced_web_search");
+    }
+    if let Some(o) = &u.other_cost_usd {
+        match crate::money::parse_usd(o) {
+            Some(0) => {}
+            _ => return Pricing::Uncertain("unpriced_other_cost"),
+        }
+    }
+    if u.completion > t.max_output_tokens as i64 {
+        // Still price it: the enclave enforces the limit, so this signals a mismatch worth review.
+        return Pricing::Uncertain("completion_exceeds_bound");
+    }
+    let cached = u.cached_prompt.unwrap_or(0);
+    let uncached = match u.uncached_prompt {
+        Some(x) => {
+            if x + cached != u.prompt {
+                return Pricing::Uncertain("prompt_split_mismatch");
+            }
+            x
+        }
+        None => u.prompt - cached,
+    };
+    if uncached < 0 {
+        return Pricing::Uncertain("prompt_split_mismatch");
+    }
+    let cached_rate = if cached > 0 {
+        match t.cached_input {
+            Some(r) => r,
+            None => return Pricing::Uncertain("cached_tokens_without_cached_tariff"),
+        }
+    } else {
+        0
+    };
+    let total = (uncached as i128) * (t.input as i128) + (cached as i128) * (cached_rate as i128) + (u.completion as i128) * (t.output as i128);
+    match i64::try_from(total) {
+        Ok(v) => Pricing::Charge(v),
+        Err(_) => Pricing::Uncertain("charge_overflow"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn t() -> Tariff {
+        Tariff { id: "m@1".into(), model: "m".into(), input: 300_000, cached_input: Some(30_000), output: 1_200_000, max_output_tokens: 4096 }
+    }
+    #[test]
+    fn parses_and_prices() {
+        let u = parse("prompt=67,completion=42,total=109,model=m,cost_usd=0.000042").unwrap();
+        assert_eq!(price(&u, &t()), Pricing::Charge(67 * 300_000 + 42 * 1_200_000));
+        let u = parse("model=m,completion=1,prompt=10,cached_prompt_tokens=4").unwrap();
+        assert_eq!(price(&u, &t()), Pricing::Charge(6 * 300_000 + 4 * 30_000 + 1_200_000));
+    }
+    #[test]
+    fn uncertain_cases() {
+        assert_eq!(price(&parse("prompt=1,completion=1,model=x").unwrap(), &t()), Pricing::Uncertain("usage_model_mismatch"));
+        assert_eq!(price(&parse("prompt=1,completion=1,model=m,web_search_calls=1").unwrap(), &t()), Pricing::Uncertain("unpriced_web_search"));
+        assert_eq!(price(&parse("prompt=1,completion=1,model=m,other_cost_usd=0.01").unwrap(), &t()), Pricing::Uncertain("unpriced_other_cost"));
+        let mut nc = t();
+        nc.cached_input = None;
+        assert_eq!(price(&parse("prompt=5,completion=1,model=m,cached_prompt_tokens=2").unwrap(), &nc), Pricing::Uncertain("cached_tokens_without_cached_tariff"));
+        assert!(parse("prompt=1,completion=1,total=3,model=m").is_err());
+        assert!(parse("prompt=1,prompt=2,completion=1,model=m").is_err());
+        assert!(parse("completion=1,model=m").is_err());
+        assert!(parse("prompt=-1,completion=1,model=m").is_err());
+    }
+}

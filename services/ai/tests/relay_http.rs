@@ -1,0 +1,356 @@
+//! End-to-end: signed client -> relay (real axum server, real Postgres) -> loopback fake EHBP upstream.
+//! The fake upstream is plumbing only: it does not implement EHBP cryptography or a real enclave.
+mod common;
+
+use ambulando_ai::{auth::testsign, config::Config, ledger, relay};
+use bytes::Bytes;
+use common::*;
+use http_body_util::{BodyExt, StreamBody};
+use hyper::body::Frame;
+use serde_json::Value;
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use uuid::Uuid;
+
+const KEY: &str = "tinfoil-test-key-not-real";
+const CANARY: &[u8] = b"PLAINTEXT-CANARY-7f3a";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Stream,
+    NoTrailer,
+    Slow,
+    HeaderUsage,
+}
+
+#[derive(Default)]
+struct Seen {
+    requests: AtomicUsize,
+    last_headers: Mutex<Option<http::HeaderMap>>,
+    last_body: Mutex<Vec<u8>>,
+    last_path: Mutex<String>,
+}
+
+const CHUNKS: [&[u8]; 3] = [b"\x00\x00\x00\x04ct-1", b"\x00\x00\x00\x04ct-2", b"\x00\x00\x00\x04ct-3"];
+
+async fn fake_upstream(mode: Mode, seen: Arc<Seen>) -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (sock, _) = listener.accept().await.unwrap();
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: http::Request<hyper::body::Incoming>| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.requests.fetch_add(1, Ordering::SeqCst);
+                        *seen.last_path.lock().unwrap() = req.uri().to_string();
+                        *seen.last_headers.lock().unwrap() = Some(req.headers().clone());
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        *seen.last_body.lock().unwrap() = body.to_vec();
+                        let usage = "prompt=100,completion=20,total=120,model=test-model,cost_usd=0.00004";
+                        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(8);
+                        tokio::spawn(async move {
+                            for c in CHUNKS {
+                                if mode == Mode::Slow {
+                                    tokio::time::sleep(Duration::from_millis(150)).await;
+                                }
+                                if tx.send(Ok(Frame::data(Bytes::from_static(c)))).await.is_err() {
+                                    return;
+                                }
+                            }
+                            if matches!(mode, Mode::Stream | Mode::Slow) {
+                                let mut t = http::HeaderMap::new();
+                                t.insert(relay::USAGE_HEADER, usage.parse().unwrap());
+                                let _ = tx.send(Ok(Frame::trailers(t))).await;
+                            }
+                        });
+                        let mut res = http::Response::new(StreamBody::new(tokio_stream::wrappers::ReceiverStream::new(rx)));
+                        res.headers_mut().insert("ehbp-response-nonce", "ab".repeat(32).parse().unwrap());
+                        res.headers_mut().insert("content-type", "text/event-stream".parse().unwrap());
+                        res.headers_mut().insert("x-upstream-secret", "must-not-leak".parse().unwrap());
+                        if matches!(mode, Mode::Stream | Mode::Slow) {
+                            res.headers_mut().insert("trailer", relay::USAGE_HEADER.parse().unwrap());
+                        }
+                        if mode == Mode::HeaderUsage {
+                            res.headers_mut().insert(relay::USAGE_HEADER, usage.parse().unwrap());
+                        }
+                        Ok::<_, Infallible>(res)
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(sock), svc).await;
+            });
+        }
+    });
+    port
+}
+
+struct LoopbackPolicy {
+    port: u16,
+}
+
+impl relay::UpstreamPolicy for LoopbackPolicy {
+    fn origin(&self, host: &str) -> Option<String> {
+        (host == "inference.tinfoil.sh").then(|| format!("http://127.0.0.1:{}", self.port))
+    }
+    fn atc_origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+    fn announce(&self, _: &str) {}
+}
+
+struct Env {
+    base: String,
+    pool: sqlx::PgPool,
+    agent: nostr::key::Keys,
+    payer: Payer,
+    grant: Uuid,
+    seen: Arc<Seen>,
+    http: reqwest::Client,
+}
+
+async fn env(mode: Mode, fund: bool, upstream_port: Option<u16>) -> Env {
+    let pool = fresh_db().await;
+    install_tariff(&pool).await;
+    let seen = Arc::new(Seen::default());
+    let port = match upstream_port {
+        Some(p) => p,
+        None => fake_upstream(mode, seen.clone()).await,
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let config = Config {
+        database_url: String::new(),
+        public_base_url: base.clone(),
+        port: 0,
+        tinfoil_api_key: Some(KEY.into()),
+        upstream_hosts: vec![],
+        atc_host: String::new(),
+        upstream_suffix: ".tinfoil.sh".into(),
+        router_host_ttl: Duration::from_secs(60),
+        allocator_npubs: vec![],
+        admin_npubs: vec![],
+        payment_mode: "test".into(),
+        max_request_bytes: 1024 * 1024,
+        drain_timeout: Duration::from_secs(5),
+        drain_max_bytes: 1024 * 1024,
+        call_timeout: Duration::from_secs(20),
+        max_concurrent_per_agent: 4,
+        max_concurrent_global: 16,
+    };
+    let st = ambulando_ai::state(pool.clone(), config, Arc::new(LoopbackPolicy { port }), relay::client(true, true));
+    let app = ambulando_ai::api::router(st);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let agent = nostr::key::Keys::generate();
+    let payer = payer(&pool).await;
+    let grant = grant(&pool, &payer, &npub(&agent)).await;
+    if fund {
+        purchased(&pool, payer.account, 2500, "fund").await;
+    }
+    Env { base, pool, agent, payer, grant, seen, http: reqwest::Client::new() }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+impl Env {
+    fn infer(&self, call: Uuid, body: &'static [u8], auth_keys: &nostr::key::Keys) -> reqwest::RequestBuilder {
+        self.infer_to(call, body, auth_keys, "https://inference.tinfoil.sh", None)
+    }
+    fn infer_to(&self, call: Uuid, body: &'static [u8], auth_keys: &nostr::key::Keys, enclave: &str, auth: Option<String>) -> reqwest::RequestBuilder {
+        let url = format!("{}/v1/relay/v1/chat/completions", self.base);
+        self.http
+            .post(&url)
+            .header("authorization", auth.unwrap_or_else(|| testsign::header(auth_keys, &url, "POST", body, now())))
+            .header("x-ambulando-call-id", call.to_string())
+            .header("x-ambulando-grant-id", self.grant.to_string())
+            .header("x-tinfoil-model", MODEL)
+            .header("x-tinfoil-enclave-url", enclave)
+            .header("ehbp-encapsulated-key", "0123abcd".repeat(8))
+            .header("content-type", "application/json")
+            .header("x-forwarded-secret", "client-secret")
+            .body(body)
+    }
+    async fn wait_state(&self, call: Uuid, want: &str) -> Value {
+        for _ in 0..100 {
+            let r = ledger::call_receipt(&self.pool, call).await.unwrap();
+            if r["state"] == want {
+                return r;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("call {call} never reached {want}: {}", ledger::call_receipt(&self.pool, call).await.unwrap());
+    }
+}
+
+const CIPHERTEXT: &[u8] = b"\x00\x00\x00\x10opaque-ciphertxt";
+
+#[tokio::test]
+async fn streams_ciphertext_unchanged_and_settles_from_trailer() {
+    let e = env(Mode::Stream, true, None).await;
+    let call = Uuid::new_v4();
+    let res = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()["ehbp-response-nonce"], "ab".repeat(32).as_str());
+    assert_eq!(res.headers()["x-ambulando-call-id"], call.to_string().as_str());
+    assert!(res.headers().get("x-upstream-secret").is_none());
+    assert!(res.headers().get(relay::USAGE_HEADER).is_none());
+    let body = res.bytes().await.unwrap();
+    assert_eq!(&body[..], CHUNKS.concat().as_slice());
+
+    let h = e.seen.last_headers.lock().unwrap().clone().unwrap();
+    assert_eq!(h["authorization"], format!("Bearer {KEY}").as_str());
+    assert_eq!(h["x-tinfoil-request-usage-metrics"], "true");
+    assert_eq!(h["x-tinfoil-completion-count"], "1");
+    assert_eq!(h["x-tinfoil-max-output-tokens"], "4096");
+    assert_eq!(h["ehbp-encapsulated-key"], "0123abcd".repeat(8).as_str());
+    assert!(h.get("x-forwarded-secret").is_none() && h.get("x-ambulando-grant-id").is_none() && h.get("x-tinfoil-enclave-url").is_none());
+    assert_eq!(e.seen.last_body.lock().unwrap().as_slice(), CIPHERTEXT);
+    assert_eq!(e.seen.last_path.lock().unwrap().as_str(), "/v1/chat/completions");
+
+    let r = e.wait_state(call, "settled").await;
+    assert_eq!(r["charge"]["pico"], (100 * 300_000 + 20 * 1_200_000).to_string());
+    assert_eq!(ledger::audit(&e.pool).await.unwrap()["ok"], true);
+}
+
+#[tokio::test]
+async fn non_streaming_header_usage_settles() {
+    let e = env(Mode::HeaderUsage, true, None).await;
+    let call = Uuid::new_v4();
+    let res = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    res.bytes().await.unwrap();
+    e.wait_state(call, "settled").await;
+}
+
+#[tokio::test]
+async fn client_disconnect_drains_upstream_and_still_settles() {
+    let e = env(Mode::Slow, true, None).await;
+    let call = Uuid::new_v4();
+    let mut res = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
+    let first = res.chunk().await.unwrap().unwrap();
+    assert_eq!(&first[..], CHUNKS[0]);
+    drop(res);
+    let r = e.wait_state(call, "settled").await;
+    assert!(r["charge"]["pico"].as_str().unwrap() != "0");
+}
+
+#[tokio::test]
+async fn missing_trailer_stays_pending_with_hold() {
+    let e = env(Mode::NoTrailer, true, None).await;
+    let call = Uuid::new_v4();
+    let res = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
+    res.bytes().await.unwrap();
+    let r = e.wait_state(call, "pending_reconcile").await;
+    assert_eq!(r["reason"], "missing_usage");
+    let proj = ledger::projection(&e.pool, e.payer.account).await.unwrap();
+    assert_eq!(proj["held"]["open_calls"], 1);
+}
+
+#[tokio::test]
+async fn duplicate_call_id_returns_receipt_without_second_upstream_request() {
+    let e = env(Mode::Stream, true, None).await;
+    let call = Uuid::new_v4();
+    e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap().bytes().await.unwrap();
+    e.wait_state(call, "settled").await;
+    let res = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
+    assert_eq!(res.status(), 409);
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["error"], "call_replayed");
+    assert_eq!(v["receipt"]["state"], "settled");
+    assert_eq!(e.seen.requests.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn insufficient_credit_is_refused_before_upstream() {
+    let e = env(Mode::Stream, false, None).await;
+    let res = e.infer(Uuid::new_v4(), CIPHERTEXT, &e.agent).send().await.unwrap();
+    assert_eq!(res.status(), 402);
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["error"], "insufficient_credit");
+    assert_eq!(v["topup_options_cents"], serde_json::json!([2500, 5000]));
+    assert_eq!(e.seen.requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn plaintext_wrong_signer_replay_and_disallowed_host_are_refused() {
+    let e = env(Mode::Stream, true, None).await;
+    // No EHBP key: plaintext is never relayed.
+    let url = format!("{}/v1/relay/v1/chat/completions", e.base);
+    let body: &'static [u8] = b"{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"PLAINTEXT-CANARY-7f3a\"}]}";
+    let res = e.http.post(&url).header("authorization", testsign::header(&e.agent, &url, "POST", body, now())).header("x-ambulando-call-id", Uuid::new_v4().to_string())
+        .header("x-ambulando-grant-id", e.grant.to_string()).header("x-tinfoil-model", MODEL).header("x-tinfoil-enclave-url", "https://inference.tinfoil.sh").body(body).send().await.unwrap();
+    assert_eq!(res.status(), 400, "{}", res.text().await.unwrap());
+    // A non-agent key holding no grant.
+    let stranger = nostr::key::Keys::generate();
+    assert_eq!(e.infer(Uuid::new_v4(), CIPHERTEXT, &stranger).send().await.unwrap().status(), 403);
+    // Replayed authorization event.
+    let call = Uuid::new_v4();
+    let auth = testsign::header(&e.agent, &url, "POST", CIPHERTEXT, now());
+    let first = e.infer_to(call, CIPHERTEXT, &e.agent, "https://inference.tinfoil.sh", Some(auth.clone())).send().await.unwrap();
+    assert_eq!(first.status(), 200);
+    first.bytes().await.unwrap();
+    let replay = e.infer_to(Uuid::new_v4(), CIPHERTEXT, &e.agent, "https://inference.tinfoil.sh", Some(auth.clone())).send().await.unwrap();
+    assert_eq!(replay.status(), 401);
+    // Two Authorization headers are refused.
+    let fresh = testsign::header(&e.agent, &url, "POST", CIPHERTEXT, now());
+    let dup = e.infer_to(Uuid::new_v4(), CIPHERTEXT, &e.agent, "https://inference.tinfoil.sh", Some(fresh)).header("authorization", auth).send().await.unwrap();
+    assert_eq!(dup.status(), 401);
+    // Body swapped under a valid signature.
+    let res = e.infer(Uuid::new_v4(), CIPHERTEXT, &e.agent).body(&b"different-ciphertext"[..]).send().await.unwrap();
+    assert_eq!(res.status(), 401);
+    // Upstream not allowlisted.
+    let res = e.infer_to(Uuid::new_v4(), b"\x00\x00\x00\x02zz", &e.agent, "https://evil.example.com", None).send().await.unwrap();
+    assert_eq!(res.status(), 400);
+    assert_eq!(e.seen.requests.load(Ordering::SeqCst), 1);
+    assert!(!e.seen.last_body.lock().unwrap().windows(CANARY.len()).any(|w| w == CANARY));
+}
+
+#[tokio::test]
+async fn upstream_connect_failure_releases_hold() {
+    // Reserve and close a port so nothing listens on it.
+    let dead = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap().port() };
+    let e = env(Mode::Stream, true, Some(dead)).await;
+    let call = Uuid::new_v4();
+    let res = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
+    assert_eq!(res.status(), 502);
+    let r = ledger::call_receipt(&e.pool, call).await.unwrap();
+    assert_eq!(r["state"], "released");
+    assert_eq!(r["reason"], "upstream_connect_failed");
+    assert_eq!(ledger::projection(&e.pool, e.payer.account).await.unwrap()["held"]["open_calls"], 0);
+}
+
+#[tokio::test]
+async fn payer_endpoints_grant_revoke_and_account_projection() {
+    let e = env(Mode::Stream, true, None).await;
+    let url = format!("{}/v1/account", e.base);
+    let res = e.http.get(&url).header("authorization", testsign::header(&e.payer.keys, &url, "GET", b"", now())).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["available"]["display"], "USD 25.00");
+    assert_eq!(v["admission"]["state"], "ok");
+
+    let gid = Uuid::new_v4();
+    let body = serde_json::to_vec(&serde_json::json!({"grant_id": gid, "agent_npub": npub(&e.agent)})).unwrap();
+    let gurl = format!("{}/v1/grants", e.base);
+    let res = e.http.post(&gurl).header("authorization", testsign::header(&e.payer.keys, &gurl, "POST", &body, now())).header("content-type", "application/json").body(body.clone()).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let durl = format!("{}/v1/grants/{gid}", e.base);
+    // The agent cannot revoke the payer's grant; the payer can.
+    assert_eq!(e.http.delete(&durl).header("authorization", testsign::header(&e.agent, &durl, "DELETE", b"", now())).send().await.unwrap().status(), 403);
+    let res = e.http.delete(&durl).header("authorization", testsign::header(&e.payer.keys, &durl, "DELETE", b"", now())).send().await.unwrap();
+    assert_eq!(res.json::<Value>().await.unwrap()["state"], "revoked");
+
+    let surl = format!("{}/v1/agent/status", e.base);
+    let v: Value = e.http.get(&surl).header("authorization", testsign::header(&e.agent, &surl, "GET", b"", now())).send().await.unwrap().json().await.unwrap();
+    let states: Vec<&str> = v["grants"].as_array().unwrap().iter().map(|g| g["admission"].as_str().unwrap()).collect();
+    assert!(states.contains(&"ok") && states.contains(&"revoked"));
+    // Internal routes require an allocator identity.
+    let iurl = format!("{}/internal/v1/allocations", e.base);
+    let b = br#"{"source_ref":"x","account_id":"00000000-0000-0000-0000-000000000000","kind":"purchased","amount_cents":2500,"evidence":{"mode":"test"}}"#;
+    assert_eq!(e.http.post(&iurl).header("authorization", testsign::header(&e.payer.keys, &iurl, "POST", b, now())).body(&b[..]).send().await.unwrap().status(), 403);
+}

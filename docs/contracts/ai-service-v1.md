@@ -1,0 +1,216 @@
+# Ambulando AI service contract — v1
+
+Status: **proposal, implementation in progress** (WP4). Owner: ambulando-web repository, `services/ai`. Consumers: the native agent host (Mac/Android, WP1/WP2/WP5/WP6) and ambulando-web (WP3). Breaking changes require `v2` paths; additive fields may appear in `v1` responses and clients must ignore unknown fields.
+
+The service has two jobs:
+
+1. **Encrypted relay.** It forwards Tinfoil EHBP ciphertext between an on-device Tinfoil client and an exact allowlisted Tinfoil upstream. It attaches the upstream Tinfoil key server-side, never decrypts bodies and never has a plaintext fallback.
+2. **The single managed-AI ledger.** It is the only financial authority for managed Tinfoil credit. Hosting/storage accounting stays in NStack. BYO providers and installed CLI adapters never touch this service.
+
+## 1. Money
+
+- All amounts are signed 64-bit integers in **pico-USD** (`1 USD = 1_000_000_000_000`), customer retail price. JSON carries them as decimal strings (`"210000000000"`) plus a display string (`"USD 0.21"`). No floating point anywhere in accounting.
+- Usage charges are rounded **up** to a whole pico-USD per call.
+- **Admission gate:** `ADMISSION_MIN = USD 0.21`. A call is admitted only when `available >= ADMISSION_MIN`.
+- **Top-up options** offered to clients: USD 25 and USD 50 (`[2500, 5000]` cents). The service never initiates purchases; ambulando-web sells them.
+
+### Lots and spend order
+
+| Lot kind | Source | Expiry | Spend order |
+| --- | --- | --- | --- |
+| `monthly_included` | one per verified paid subscription period (ambulando-web allocation) | end of that billing period | first, earliest expiry first |
+| `purchased` | verified USD 25/50 top-up | never (carries forward) | after monthly, oldest first |
+| `adopted` | explicit, audited administrator adoption of pre-existing balance | as recorded | after purchased |
+
+Expiry follows the existing website terms (monthly allowance expires at renewal; purchased credit carries forward). Recorded as Rick's implementation choice under delegated decision authority, 2026-12-10.
+
+`available = Σ unexpired lot remaining − Σ open hold amounts − outstanding debt`.
+
+`debt` arises only when an actual settled charge exceeds what the account's lots can cover. It is repaid first from the next allocation. An account with debt or with `available < ADMISSION_MIN` admits no new call.
+
+### Entries
+
+Every balance change is an append-only `ledger_entries` row (`UPDATE`/`DELETE` are rejected by database triggers). Kinds: `allocation`, `hold`, `hold_release`, `charge`, `expiry`, `reversal`, `adjustment`, `debt`, `debt_repayment`. Every entry names its account, lot (when applicable), call (when applicable), idempotency key and actor. Balances shown to customers are projections derived from lots, holds and entries; `GET /admin/v1/audit` re-derives them.
+
+## 2. Identities and authentication
+
+Every authenticated request carries `Authorization: Nostr <base64(event)>`, a NIP-98 kind `27235` event:
+
+- `u` tag: the exact absolute request URL (scheme, host, path and query) as configured in `PUBLIC_BASE_URL`.
+- `method` tag: the exact HTTP method.
+- `payload` tag: lowercase hex SHA-256 of the exact request body bytes. Required whenever a body is present. For relay calls this is the SHA-256 of the **ciphertext** body.
+- `created_at` within ±60 s of server time. Each event id is accepted once (replay cache, 10 minutes). Event ids are deterministic, so clients add a random `nonce` tag to every event; otherwise a same-second retry of an identical request is refused as a replay.
+
+| Caller | Key | Routes |
+| --- | --- | --- |
+| Agent host | agent Nostr key in native host custody | `/v1/relay/*`, `GET /v1/calls/:id`, `GET /v1/agent/status` |
+| Payer (human) | human key (client vault) | `/v1/account*`, `/v1/grants*`, `GET /v1/calls*` for own account |
+| ambulando-web | registered website app key (`ALLOCATOR_NPUBS`) | `/internal/v1/*` |
+| Administrator | `ADMIN_NPUBS` | `/admin/v1/*` |
+
+The Tinfoil SDK inside the worker sends `Authorization: Bearer <anything>` to the native bridge. The native host removes it, verifies the outbound URL is this service's relay, and signs NIP-98 itself. The worker never holds the agent key. The signing helper only signs requests to the configured relay origin and fixed route set.
+
+## 3. Payer grants
+
+A payer authorises one agent to spend from one billing account.
+
+`POST /v1/grants` (payer-signed)
+
+```json
+{
+  "grant_id": "uuid (client-generated, idempotency key)",
+  "account_id": "uuid (payer's personal account or a workspace account the payer administers)",
+  "agent_npub": "npub1...",
+  "workspace_id": "optional NStack workspace id the agent works for",
+  "expires_at": "optional RFC3339"
+}
+```
+
+The request's NIP-98 event (which commits to the exact body hash) is stored as the grant's signed evidence. Replaying the same `grant_id` with identical terms returns the original grant; different terms return `409 grant_conflict`.
+
+- `GET /v1/grants?account_id=` lists grants for accounts the caller owns/administers.
+- `DELETE /v1/grants/:grant_id` (payer-signed) revokes immediately. Revocation is checked atomically at admission. Calls already admitted complete and settle normally.
+- `GET /v1/agent/status` (agent-signed) returns the agent's active grants and, for each, `admission: "ok" | "insufficient_credit" | "debt" | "revoked" | "expired"`. Balances of the payer are summarised only as `available_at_least_gate: bool` to agents.
+
+A personal account is opened implicitly for the payer npub on first `GET /v1/account`. Workspace accounts are created by ambulando-web provisioning (`/internal/v1/accounts`) with listed administrator npubs.
+
+## 4. Relay
+
+Base: `{PUBLIC_BASE_URL}/v1/relay/`. Configure the official Tinfoil JS SDK (`tinfoil` 2.x) inside the worker as:
+
+```ts
+const router = await RouterHTTPClient.create({
+  transport: { kind: "ehbp", proxyURL: `${bridgeBase}/v1/relay/` },
+  fetchAttestation: attestationRelay(`${bridgeBase}/v1/relay`),
+  fetchRouterAttestation: routerAttestationRelay(`${bridgeBase}/v1/relay`),
+});
+const client = new OpenAIClient(router, { bearerToken: "bridge" });
+```
+
+`bridgeBase` is the native host's ciphertext-only stdio/loopback bridge; the host forwards to `PUBLIC_BASE_URL`. Attestation is **verified in the SDK on the device**; the relay only moves bytes.
+
+### 4.1 Attestation passthrough (no billing, no upstream key)
+
+- `GET /v1/relay/.well-known/tinfoil-attestation?nonce=<hex>&enclave=<host>` → `https://<host>/.well-known/tinfoil-attestation?nonce=<hex>`. `<host>` must be an allowed upstream host (§4.3).
+- `GET /v1/relay/router-attestation?nonce=<hex>[&exclude=<hosts>]` → `https://atc.tinfoil.sh/router-attestation?...`. Status, body and `Tinfoil-Router-Host` are returned unchanged. A returned `Tinfoil-Router-Host` that is a `*.tinfoil.sh` HTTPS host is added to the relay's announced-router set for `ROUTER_HOST_TTL` (default 1 h).
+
+Agent-signed (NIP-98, no body). Rate-limited per agent.
+
+### 4.2 Inference
+
+`POST /v1/relay/v1/chat/completions` (also `/v1/relay/v1/responses`). Agent-signed; `payload` = SHA-256 of the ciphertext body.
+
+Required request headers:
+
+| Header | Meaning |
+| --- | --- |
+| `X-Tinfoil-Enclave-Url` | upstream router/enclave origin chosen by the SDK; must be an allowed host |
+| `Ehbp-Encapsulated-Key` | forwarded unchanged; exactly one instance |
+| `X-Ambulando-Call-Id` | client-generated UUID; idempotency key for this call |
+| `X-Ambulando-Grant-Id` | payer grant to charge |
+| `X-Tinfoil-Model` | model; must equal the plaintext body's model (the enclave enforces this) and have an active retail tariff |
+| `X-Tinfoil-Max-Output-Tokens` | optional; the relay clamps it to the tariff's `max_output_tokens` and always sets it upstream |
+
+The relay sets upstream: `Authorization: Bearer <TINFOIL_API_KEY>`, `X-Tinfoil-Request-Usage-Metrics: true`, `X-Tinfoil-Completion-Count: 1`, `X-Tinfoil-Model`, `X-Tinfoil-Max-Output-Tokens`, `Ehbp-Encapsulated-Key`, `Content-Type`, `Accept`. It strips every other client header. It forwards to `https://<allowed host><path>` with redirects disabled, TLS verification on, and the resolved IP checked to be public.
+
+The response status, `Ehbp-Response-Nonce`, `Content-Type` and the ciphertext body are streamed back unchanged as they arrive (no buffering, no compression, no `Content-Length` rewrite). `X-Ambulando-Call-Id` is echoed. The usage header/trailer `X-Tinfoil-Usage-Metrics` is consumed by the relay and not forwarded.
+
+### 4.3 Allowed upstream hosts
+
+`TINFOIL_UPSTREAM_HOSTS` (exact hostnames, e.g. `inference.tinfoil.sh`) plus hosts announced by `Tinfoil-Router-Host` through §4.1 within their TTL. Every host must be HTTPS on port 443 and end in `.tinfoil.sh`. Anything else is `400 upstream_not_allowed` before admission.
+
+## 5. Call lifecycle
+
+```
+admitted(held) -> dispatched -> settled
+                             -> pending_reconcile -> settled | resolved_released | resolved_written_off
+held -> released   (only when no dispatch was ever recorded)
+```
+
+1. **Admission** (one Postgres transaction, `SELECT … FOR UPDATE` on the billing account): grant exists for this agent, not revoked/expired; account has no debt and `available >= ADMISSION_MIN`; tariff active for the model. Inserts the call (unique `call_id`) and a hold of `ADMISSION_MIN` with the tariff version frozen on the call. N concurrent calls therefore need N × USD 0.21 available.
+2. **Dispatch** is committed before the upstream request starts.
+3. **Settlement** from `X-Tinfoil-Usage-Metrics`: `charge = ceil(prompt_uncached × input + cached × cached_input + completion × output)` using the call's frozen tariff. The hold is released and the charge debited across lots in spend order in one transaction. If lots cannot cover the charge, the shortfall becomes `debt` (accepted modest per-call exposure; no worst-case reservation).
+4. **Uncertainty**: missing/unparseable usage, model mismatch in usage, unpriced dimensions (`web_search_calls > 0`, `other_cost_usd > 0`, cached tokens without a cached tariff), upstream reset, relay crash after dispatch → `pending_reconcile`. The hold stays; nothing is charged from a guess and nothing is released on a timeout. If the client disconnects, the relay keeps reading upstream (bounded by `DRAIN_TIMEOUT`, default 120 s, and `DRAIN_MAX_BYTES`) to obtain the trailer.
+5. **Release** only when the upstream request was never sent (admission succeeded, dispatch never committed, or the connection to upstream failed before any byte was written).
+6. **Duplicate `call_id`**: never re-dispatches. Returns `409 call_replayed` with the call receipt.
+7. **Startup recovery**: calls left `held` without dispatch are released; calls left `dispatched` become `pending_reconcile`.
+8. **Reviewed resolution** (`POST /admin/v1/calls/:id/resolve`, admin-signed): `{"resolution":"settle","usage":{...},"evidence":"..."}`, `{"resolution":"release","evidence":"..."}` or `{"resolution":"write_off","evidence":"..."}`. Every resolution is an audited entry naming the administrator.
+
+`cost_usd` reported by Tinfoil is recorded as a reconciliation signal only. It never changes the customer charge.
+
+## 6. Account projection
+
+`GET /v1/account` (payer-signed; also `?account_id=` for workspace accounts the caller administers):
+
+```json
+{
+  "version": 1,
+  "account_id": "uuid",
+  "owner": {"kind": "person", "npub": "npub1..."},
+  "currency": "USD",
+  "available": {"pico": "0", "display": "USD 0.00"},
+  "monthly_included": {"pico": "...", "display": "...", "expires_at": "RFC3339|null"},
+  "purchased": {"pico": "...", "display": "..."},
+  "held": {"pico": "...", "display": "...", "open_calls": 0},
+  "pending_reconcile": {"count": 0},
+  "debt": {"pico": "0", "display": "USD 0.00"},
+  "admission": {"state": "ok|insufficient_credit|debt", "minimum": {"pico": "210000000000", "display": "USD 0.21"}},
+  "topup_options_cents": [2500, 5000],
+  "as_of": "RFC3339"
+}
+```
+
+`GET /v1/account/entries?account_id=&after=<cursor>&limit=` — keyset-paginated append-only history.
+`GET /v1/calls/:call_id` — receipt: state, model, tariff version, usage observation, charge, hold, timestamps. Visible to the agent that made it and to the payer account's owners.
+
+## 7. Internal allocation API (ambulando-web → ledger)
+
+Signed by an `ALLOCATOR_NPUBS` key. Every operation is idempotent by `source_ref`; same `source_ref` with identical parameters replays the original result, different parameters return `409 allocation_conflict`.
+
+- `POST /internal/v1/accounts` `{ "owner_kind": "person"|"workspace", "owner_ref": "npub1…|workspace-id", "admin_npubs": ["npub1…"] }` → account (idempotent on owner).
+- `POST /internal/v1/allocations`
+
+```json
+{
+  "source_ref": "stripe:invoice:in_123:ai",
+  "account_id": "uuid",
+  "kind": "monthly_included|purchased",
+  "amount_cents": 5000,
+  "period_start": "RFC3339 (monthly only)",
+  "period_end": "RFC3339 (monthly only; lot expiry)",
+  "evidence": {"provider": "stripe", "mode": "test|live", "object": "in_123", "amount_paid": 5000, "currency": "usd"}
+}
+```
+
+Allowed amounts: `monthly_included` 5000 cents once per `(account, period_start)`; `purchased` 2500 or 5000 cents. `evidence.mode` must match the service's `PAYMENT_MODE` (default `test`), so test-mode payments can never mint live credit.
+
+- `POST /internal/v1/reversals` `{ "source_ref": "stripe:refund:re_123", "allocation_source_ref": "stripe:invoice:in_123:ai", "amount_cents": 5000 }` removes unspent remaining credit from that lot; any already-spent portion becomes debt.
+
+## 8. Errors
+
+JSON `{"error": "<code>", "message": "…", …}`. Relay errors before upstream are plaintext JSON without `Ehbp-Response-Nonce` (the SDK surfaces them as unauthenticated errors, per EHBP §5.3).
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `bad_request`, `upstream_not_allowed`, `missing_header`, `model_not_priced` | malformed or disallowed request |
+| 401 | `unauthenticated` | missing/invalid NIP-98, wrong URL/method/payload, stale, replayed |
+| 402 | `insufficient_credit` | below USD 0.21; body includes `available` and `topup_options_cents` |
+| 402 | `account_debt` | outstanding debt must be repaid by allocation |
+| 403 | `grant_invalid` | grant missing, not for this agent, revoked or expired |
+| 403 | `forbidden` | caller lacks the role |
+| 409 | `call_replayed` | duplicate call id; body includes the receipt |
+| 409 | `grant_conflict`, `allocation_conflict` | idempotency key reused with different terms |
+| 413 | `body_too_large` | `MAX_REQUEST_BYTES` exceeded |
+| 429 | `rate_limited` | per-agent/global concurrency or rate limits |
+| 502 | `upstream_unavailable` | upstream connect failure before dispatch (hold released) |
+| 503 | `service_unavailable` | database unavailable or relay disabled |
+
+## 9. Deployment
+
+Separate CapRover app (`services/ai/captain-definition`), port 80, `GET /health` (database reachable, migrations applied, build id, relay enabled flag). Persistent state lives only in Postgres (`DATABASE_URL`), a separate CapRover app/volume that survives replacement of either application. Required env: `DATABASE_URL`, `PUBLIC_BASE_URL`, `TINFOIL_API_KEY` (relay only), `TINFOIL_UPSTREAM_HOSTS`, `ALLOCATOR_NPUBS`, `ADMIN_NPUBS`, `PAYMENT_MODE` (`test`|`live`). The reverse proxy must not buffer responses (`proxy_buffering off` for `/v1/relay/`) and must pass `Ehbp-*` and `X-Tinfoil-*` headers.
+
+## 10. Not claimed
+
+- The relay sees identity, timing, sizes and billing metadata.
+- A modified client can send other content shapes; admission does not depend on inspecting bodies.
+- No exact prepaid spending cap: one admitted call can exceed the USD 0.21 gate; the exposure is bounded by the tariff's `max_output_tokens`, the model context limit and per-agent concurrency.
