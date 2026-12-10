@@ -141,6 +141,7 @@ export function completePage(c: CohortV, sessionId: string | null) {
 export function loginPage() {
   return `<section class="wrap section narrow"><div class="card form"><img class="signin-mark" src="/assets/brand/passage-app.png" width="64" height="64" alt=""><p class="eyebrow">Welcome back</p><h1>Sign in</h1>
 <form id="login-form" class="form-inner"><label>Username or email<input name="identifier" required autocomplete="username"></label><label>Password<input name="password" type="password" required autocomplete="current-password"></label><div class="form-error" role="alert" hidden></div><button class="btn btn-primary btn-block" type="submit">Sign in</button></form>
+<div id="recovery-help" hidden><p class="muted small">Your password stays on this device. If your account was created before this change and you are not signed in anywhere, you need account recovery.</p><button class="btn btn-outline btn-sm" type="button" id="recovery-request">Recover by email</button><p class="notice" id="recovery-status" role="status" hidden></p></div>
 <div class="divider"><span>or</span></div><button class="btn btn-outline btn-block" type="button" data-nostr-login>Sign in with Nostr extension</button><div class="form-error" id="nostr-error" role="alert" hidden></div>
 <p class="muted small">New here? <a href="/courses">Browse courses</a> and enrol to create your account.</p></div></section>`;
 }

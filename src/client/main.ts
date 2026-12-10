@@ -96,17 +96,8 @@ loginForm?.addEventListener("submit", async (e) => {
     try {
       const d = formData(loginForm);
       const identifier = String(d.identifier ?? "").trim().toLowerCase();
-      let r: any;
-      try { r = await opaqueLogin(post, identifier, d.password); }
-      catch (err: any) {
-        if (!err.legacyFallback) throw err;
-        // Unmigrated account (pending retirement): legacy sign-in, then migrate immediately so it is the last time.
-        r = await api("/api/auth/login", { method: "POST", body: { identifier, password: d.password } });
-        const sk = await decryptBackup(r.backup, d.password, r.user.npub);
-        try { await migrateCredentials(post, put, freshChallenge, identifier, d.password, sk); }
-        catch { /* the account page offers migration again */ }
-        finally { sk.fill(0); }
-      }
+      // No password fallback: unmigrated password-only accounts use a signed-in device, Nostr sign-in or recovery.
+      const r: any = await opaqueLogin(post, identifier, d.password);
       if (r.backup) {
         try {
           const sk = await decryptBackup(r.backup, d.password, r.user.npub);
@@ -114,8 +105,13 @@ loginForm?.addEventListener("submit", async (e) => {
         } catch { /* explicit connect/unlock remains available on account page */ }
       }
       location.href = "/account";
-    } catch (err: any) { showError(loginForm, err.message); }
+    } catch (err: any) { showError(loginForm, err.message); const help = $("#recovery-help"); if (help) help.hidden = false; }
   });
+});
+$("#recovery-request")?.addEventListener("click", async () => {
+  const out = $("#recovery-status")!;
+  try { await api("/api/auth/recovery/request", { method: "POST", body: { identifier: String(formData(loginForm!).identifier ?? "") } }); }
+  catch (err: any) { out.textContent = err.message; out.hidden = false; }
 });
 
 /** Link only with a key the user just legitimately unlocked or created. No workspace or funding. */

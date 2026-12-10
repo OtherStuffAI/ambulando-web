@@ -80,7 +80,7 @@ export async function opaqueLogin(post: Post, identifier: string, password: stri
   if (!fin) {
     // Tell the server this attempt failed so its rate limit counts it; the response is uniform.
     await post("/api/auth/opaque/login/finish", { loginId: start.loginId, finishLoginRequest: "" }).catch(() => {});
-    throw Object.assign(new Error("Incorrect username or password"), { legacyFallback: start.legacyFallback === true });
+    throw new Error("Incorrect username or password");
   }
   return post("/api/auth/opaque/login/finish", { loginId: start.loginId, finishLoginRequest: fin.finishLoginRequest });
 }

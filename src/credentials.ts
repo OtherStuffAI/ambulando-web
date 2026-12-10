@@ -65,7 +65,7 @@ export class Credentials {
   }
 
   /** Uniform for unknown users and users without OPAQUE credentials (dummy record inside opaque-ke). */
-  async loginStart(identifier: string, startLoginRequest: string, user: { id: number; password_hash?: string | null } | null, legacyLogin = false) {
+  async loginStart(identifier: string, startLoginRequest: string, user: { id: number } | null) {
     const serverSetup = this.setup;
     if (typeof startLoginRequest !== "string" || startLoginRequest.length > 1000) throw new CredentialError(400, "Invalid login request");
     const cred = user ? await this.get(user.id) : null;
@@ -76,10 +76,7 @@ export class Credentials {
     if (this.pending.size >= MAX_PENDING_LOGINS) throw new CredentialError(429, "Too many sign-in attempts in progress. Try again shortly.");
     const loginId = randomBytes(18).toString("base64url");
     this.pending.set(loginId, { state: result.serverLoginState, userId: cred ? user!.id : null, identifier, expires: Date.now() + LOGIN_TTL_MS });
-    // Username existence is already observable through signup conflicts; this only tells an unmigrated account's client
-    // that the (pending-decision) legacy route still applies, so migrated users never send a password on failure.
-    const legacyFallback = legacyLogin && !!user && !cred && !!user.password_hash;
-    return { loginId, loginResponse: result.loginResponse, ksf: cred?.ksf ?? DEFAULT_KSF, ...(legacyFallback ? { legacyFallback: true } : {}) };
+    return { loginId, loginResponse: result.loginResponse, ksf: cred?.ksf ?? DEFAULT_KSF };
   }
 
   /** Single use. Returns the authenticated user id, or throws the same error for every failure. */

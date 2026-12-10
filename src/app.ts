@@ -355,7 +355,7 @@ export async function createApp(opts: AppOptions = {}) {
       const att = loginAttempts.get(identifier || "-");
       if (att && att.reset > Date.now() && att.n >= 10) throw new HttpError(429, "Too many attempts. Try again in a few minutes.");
       const user = identifier ? await store.userByUsername(identifier) : null;
-      return json(await credentials.loginStart(identifier || "-", b.startLoginRequest, user, config.legacyPasswordLogin));
+      return json(await credentials.loginStart(identifier || "-", b.startLoginRequest, user));
     }
 
     if (path === "/api/auth/opaque/login/finish" && m === "POST") {
@@ -373,6 +373,13 @@ export async function createApp(opts: AppOptions = {}) {
       const user = (await store.userById(done.userId))!;
       const token = await createSession(user.id, "password");
       return json({ user: await userViewFull(user, false), ...(await backupView(user)) }, 200, { "set-cookie": sessionCookie(req, token) });
+    }
+
+    if (path === "/api/auth/recovery/request" && m === "POST") {
+      // Verified-email recovery is the chosen path, but no verified addresses or authorised transactional mail exist yet.
+      // Uniform response for every identifier; nothing is sent, deleted or changed.
+      await body(req).catch(() => ({}));
+      throw new HttpError(503, "Email recovery is not available yet. Your account and encrypted backup are preserved. If you are signed in on another device, open your account there to secure your password, or sign in with your Nostr key.", "email_recovery_unavailable");
     }
 
     if (path === "/api/auth/signup" && m === "POST") {

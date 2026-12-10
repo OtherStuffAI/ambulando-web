@@ -163,6 +163,20 @@ describe("legacy password account migration (password stays on the device)", () 
     expect((await opaqueLogin(recording(s.anon()).post, "sam@example.com", PASSWORD)).user.npub).toBe(npub);
   });
 
+  test("unmigrated legacy accounts get no password fallback hint; email recovery is truthfully unavailable", async () => {
+    const { s } = await legacyAccount();
+    const start: any = await (await s.anon().post("/api/auth/opaque/login/start", { identifier: "sam@example.com", startLoginRequest: (await import("@serenity-kit/opaque")).client.startLogin({ password: PASSWORD }).startLoginRequest })).json();
+    expect(start.legacyFallback).toBeUndefined();
+    expect(Object.keys(start).sort()).toEqual(["ksf", "loginId", "loginResponse"]);
+    for (const identifier of ["sam@example.com", "nobody@example.com"]) {
+      const r = await s.anon().post("/api/auth/recovery/request", { identifier });
+      expect(r.status).toBe(503);
+      expect(((await r.json()) as any).code).toBe("email_recovery_unavailable");
+    }
+    // Nothing about the legacy account changed.
+    expect(s.fake.rows("users").find((u) => u.username === "sam@example.com")!.password_hash).toBeTruthy();
+  });
+
   test("a wrong APP_SECRET_KEY disables OPAQUE routes without taking the site down or replacing the setup", async () => {
     const { s } = await legacyAccount();
     const before = s.fake.rows("settings").find((r) => r.id === "opaque_server_setup")!.value;

@@ -16,7 +16,8 @@ The password never leaves the client, for new accounts and for migration.
 | --- | --- | --- |
 | `POST /api/auth/opaque/register/start` | none (new account) or session (own username) | `{identifier, registrationRequest}` → `{registrationResponse, identifier, serverPublicKey}` |
 | `POST /api/auth/signup` | proof `signup` | `{displayName, identifier, agentName?, registrationRecord, ksf, backup, proof}` → session + `{user}` |
-| `POST /api/auth/opaque/login/start` | none | `{identifier, startLoginRequest}` → `{loginId, loginResponse, ksf, legacyFallback?}` (uniform for unknown users) |
+| `POST /api/auth/opaque/login/start` | none | `{identifier, startLoginRequest}` → `{loginId, loginResponse, ksf}` (uniform for unknown, legacy and wrong-password cases) |
+| `POST /api/auth/recovery/request` | none | uniform `503 email_recovery_unavailable` until verified email + mail provider exist |
 | `POST /api/auth/opaque/login/finish` | none | `{loginId, finishLoginRequest}` → session + `{user, backup, credential}`; every failure is `401 invalid_credentials` |
 | `PUT /api/me/credentials` | session + proof `credentials` | `{registrationRecord, ksf, backup, proof, expectedRevision}` → `{user, credential}`; CAS on revision (`409 revision_conflict`) |
 | `GET /api/me/backup` | session | `{backup, credential: {scheme: "opaque"|"legacy_password"|"none", revision}}` |
@@ -34,7 +35,7 @@ Existing accounts keep their PBKDF2/AES-GCM backup and `Bun.password` hash until
 
 The website does this automatically after a legitimate local unlock. New password signups through the legacy route are retired (`410 legacy_signup_retired`; `LEGACY_PASSWORD_SIGNUP=true` only for compatibility tests).
 
-**Open decision (Rick):** password-only users with no live session and no key can sign in only through the legacy `/api/auth/login` route, which sends the password (existing behaviour). It stays enabled (`LEGACY_PASSWORD_LOGIN`, default on) pending a decision. When it is used, the client migrates immediately. `login/start` returns `legacyFallback: true` only for an unmigrated legacy account, so migrated users never send a password after a failed OPAQUE attempt. Username existence was already observable through signup conflicts.
+**Recovery (decided 2026-12-10: verified email recovery).** The website never falls back to sending a password. Password-only legacy users with no live session and no key need recovery: an expiring, single-use token sent to a **verified** address bound to the account, then local decryption and a fresh recovered-key proof before the OPAQUE switch; an email proof alone never replaces the identity or overwrites the encrypted backup. Today there are no verified addresses (the `email` column is an unverified signup identifier) and no authorised transactional mail provider, so `POST /api/auth/recovery/request` returns a uniform `503 email_recovery_unavailable`, sends nothing and changes nothing. The legacy `/api/auth/login` route is preserved for existing clients (`LEGACY_PASSWORD_LOGIN`, default on) but the website client no longer calls it.
 
 ## 2. Native authentication
 
