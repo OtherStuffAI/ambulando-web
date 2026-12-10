@@ -5,30 +5,7 @@ import { finalizeEvent } from "nostr-tools/pure";
 import { createHash } from "node:crypto";
 import { keyProof, nip49Backup, opaqueRegister } from "../src/shared/credentials.ts";
 import { signStripePayload } from "../src/stripe.ts";
-import { Client, setup } from "./helpers.ts";
-
-/** In-memory stand-in for the AI service allocator routes: idempotent by source_ref, conflicts on changed params. */
-class FakeLedger {
-  accounts = new Map<string, string>();
-  lots = new Map<string, any>();
-  calls: string[] = [];
-  failNext = 0;
-  private maybeFail(op: string) { this.calls.push(op); if (this.failNext > 0) { this.failNext--; throw Object.assign(new Error("AI service unreachable"), { status: 503 }); } }
-  async ensureAccount(npub: string) { this.maybeFail("account"); if (!this.accounts.has(npub)) this.accounts.set(npub, crypto.randomUUID()); return { account_id: this.accounts.get(npub)! }; }
-  async allocate(a: any) {
-    this.maybeFail("allocate");
-    const prior = this.lots.get(a.source_ref);
-    if (prior && JSON.stringify({ ...prior, evidence: undefined }) !== JSON.stringify({ ...a, evidence: undefined })) throw Object.assign(new Error("allocation_conflict"), { status: 409 });
-    if (!prior) this.lots.set(a.source_ref, a);
-    return { lot_id: a.source_ref, replayed: !!prior };
-  }
-  async projection(npub: string) {
-    const acct = this.accounts.get(npub);
-    const cents = [...this.lots.values()].filter((l) => l.account_id === acct).reduce((n, l) => n + l.amount_cents, 0);
-    return { version: 1, available: { pico_usd: String(cents * 10_000_000_000), display: `USD ${(cents / 100).toFixed(2)}` }, topup_options_usd_cents: [2500, 5000] };
-  }
-  async reverse() { return {}; }
-}
+import { Client, FakeLedger, setup } from "./helpers.ts";
 
 async function stripeConfigured(s: Awaited<ReturnType<typeof setup>>) {
   await s.admin.put("/api/admin/stripe", { secretKey: "sk_test_abcdefgh123", publishableKey: "pk_test_abcdefgh123", webhookSecret: "whsec_testsecret1" });

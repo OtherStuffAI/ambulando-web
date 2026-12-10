@@ -824,7 +824,7 @@ export async function createApp(opts: AppOptions = {}) {
   }
 
   // ---------- pages & static ----------
-  const PAGE_ROUTES = /^\/(?:$|courses(?:\/[a-z0-9-]+(?:\/enrol(?:\/complete)?)?)?$|login$|account$|admin$)/;
+  const PAGE_ROUTES = /^\/(?:$|courses(?:\/[a-z0-9-]+(?:\/enrol(?:\/complete)?)?)?$|login$|account$|admin$|setup\/[0-9a-f-]{36}$)/;
   async function pages(req: Request, url: URL): Promise<Response | null> {
     const path = url.pathname.replace(/\/+$/, "") || "/";
     if (!PAGE_ROUTES.test(path)) return null; // static assets never touch NStack

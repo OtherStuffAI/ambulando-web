@@ -1,0 +1,26 @@
+{
+  "status": "proposed — not installed or activated anywhere; requires administrator install + activation",
+  "tariff": {
+    "id": "gpt-oss-120b@tinfoil-list-2026-12-10-x2",
+    "model": "gpt-oss-120b",
+    "input_pico_per_token": 300000,
+    "cached_input_pico_per_token": null,
+    "output_pico_per_token": 1200000,
+    "max_output_tokens": 8192,
+    "notes": "Retail = 2 x Tinfoil list price (approved 100% markup). Source https://tinfoil.sh/pricing read 2026-12-10 (page undated; changelog newest section November 2026): GPT-OSS gpt-oss-120b $0.15/M input, $0.60/M output, no cached rate, 131K context. Reasoning tokens bill as output. Web search ($0.05/request) and other per-request fees are unpriced here and therefore leave a call pending_reconcile."
+  },
+  "evidence": {
+    "source_urls": ["https://tinfoil.sh/pricing", "https://docs.tinfoil.sh/models/catalog", "https://docs.tinfoil.sh/guides/proxy-server", "https://docs.tinfoil.sh/resources/changelog"],
+    "retrieved": "2026-12-10",
+    "wholesale_usd_per_million": { "input": "0.15", "output": "0.60", "cached_input": null },
+    "markup": "100% (retail = 2 x wholesale)",
+    "usage_metrics_cost_usd": "reported at published list rates before account-specific exemptions; recorded as a reconciliation signal only"
+  },
+  "exposure": {
+    "context_tokens": 131072,
+    "worst_case_single_call_usd": "0.0467 (122,880 input x $0.30/M + 8,192 output x $1.20/M)",
+    "admission_gate_usd": "0.21",
+    "consequence": "For this model a single admitted call cannot exceed its USD 0.21 admission hold, so per-call debt cannot arise; concurrency is bounded by N x 0.21 holds."
+  },
+  "why_first": "Lowest-priced general chat model with tool use; bounded context keeps worst-case per-call cost below the 21c gate. Larger-context models (e.g. deepseek-v4-1-flash, 1M context) can exceed the gate per call and need explicit exposure acceptance."
+}

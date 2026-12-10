@@ -120,3 +120,34 @@ export async function signupBody(overrides: Record<string, unknown> = {}, passwo
 }
 
 export const stripeKeys = { publishableKey: "pk_test_abcdefgh12345678", secretKey: "sk_test_SECRETSECRET9876", webhookSecret: "whsec_abcdefgh12345678" };
+
+/** In-memory stand-in for the AI service allocator routes: idempotent by source_ref, conflicts on changed params. */
+export class FakeLedger {
+  accounts = new Map<string, string>();
+  lots = new Map<string, any>();
+  calls: string[] = [];
+  failNext = 0;
+  private maybeFail(op: string) { this.calls.push(op); if (this.failNext > 0) { this.failNext--; throw Object.assign(new Error("AI service unreachable"), { status: 503 }); } }
+  async ensureAccount(npub: string) { this.maybeFail("account"); if (!this.accounts.has(npub)) this.accounts.set(npub, crypto.randomUUID()); return { account_id: this.accounts.get(npub)! }; }
+  async allocate(a: any) {
+    this.maybeFail("allocate");
+    const prior = this.lots.get(a.source_ref);
+    if (prior && JSON.stringify({ ...prior, evidence: undefined }) !== JSON.stringify({ ...a, evidence: undefined })) throw Object.assign(new Error("allocation_conflict"), { status: 409 });
+    if (!prior) this.lots.set(a.source_ref, a);
+    return { lot_id: a.source_ref, replayed: !!prior };
+  }
+  /** Same shape as the real §6 projection (amounts as pico_usd strings), computed from the recorded lots. */
+  async projection(npub: string) {
+    const acct = this.accounts.get(npub);
+    const lots = [...this.lots.values()].filter((l) => l.account_id === acct);
+    const sum = (kind: string) => lots.filter((l) => l.kind === kind).reduce((n, l) => n + l.amount_cents, 0);
+    const amt = (cents: number) => ({ pico_usd: String(BigInt(cents) * 10_000_000_000n), display: `USD ${(cents / 100).toFixed(2)}` });
+    const monthly = sum("monthly_included"), purchased = sum("purchased"), total = monthly + purchased;
+    const monthlyLot = lots.find((l) => l.kind === "monthly_included");
+    return { version: 1, account_id: acct ?? null, owner: { kind: "person", npub }, currency: "USD", available: amt(total), monthly_included: { ...amt(monthly), expires_at: monthlyLot?.period_end ?? null },
+      purchased: amt(purchased), adopted: amt(0), held: { ...amt(0), open_calls: 0 }, pending_reconcile: { count: 0 }, debt: amt(0),
+      admission: { state: total >= 21 ? "ok" : "insufficient_credit", minimum: amt(21) }, topup_options_usd_cents: [2500, 5000], as_of: new Date().toISOString() };
+  }
+  async reverse() { return {}; }
+}
+

@@ -14,7 +14,7 @@ TINFOIL_API_KEY=… ALLOCATOR_NPUBS=npub1… ADMIN_NPUBS=npub1… PAYMENT_MODE=t
 cargo run --release
 ```
 
-Optional: `TINFOIL_UPSTREAM_HOSTS` (default `inference.tinfoil.sh`), `TINFOIL_ATC_HOST` (default `atc.tinfoil.sh`), `ROUTER_HOST_TTL_SECS`, `MAX_REQUEST_BYTES`, `DRAIN_TIMEOUT_SECS`, `DRAIN_MAX_BYTES`, `CALL_TIMEOUT_SECS`, `MAX_CONCURRENT_PER_AGENT`, `MAX_CONCURRENT_GLOBAL`, `PORT`. Without `TINFOIL_API_KEY` the relay answers 503 while ledger routes keep working. Tariffs are installed and activated by an administrator (`POST /admin/v1/tariffs`, `/admin/v1/tariffs/activate`); there are no built-in prices.
+Optional: `TINFOIL_UPSTREAM_HOSTS` (default `inference.tinfoil.sh`), `TINFOIL_ATC_HOST` (default `atc.tinfoil.sh`), `ROUTER_HOST_TTL_SECS`, `MAX_REQUEST_BYTES`, `DRAIN_TIMEOUT_SECS`, `DRAIN_MAX_BYTES`, `CALL_TIMEOUT_SECS`, `MAX_CONCURRENT_PER_AGENT`, `MAX_CONCURRENT_GLOBAL`, `PORT`. Without `TINFOIL_API_KEY` the relay answers 503 while ledger routes keep working. Tariffs are installed and activated by an administrator (`POST /admin/v1/tariffs`, `/admin/v1/tariffs/activate`); there are no built-in prices. The proposed first tariff with its primary-source evidence is `tariffs/tinfoil-gpt-oss-120b-2026-12-10.json` (retail = 2 × Tinfoil list price; worst-case single call stays below the USD 0.21 gate). Install/activate it with `scripts/admin.ts` using the operator's administrator key.
 
 On start the service applies migrations, releases never-dispatched holds and moves interrupted dispatched calls to `pending_reconcile`.
 
