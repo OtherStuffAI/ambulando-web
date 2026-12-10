@@ -9,7 +9,7 @@ The service has two jobs:
 
 ## 1. Money
 
-- All amounts are signed 64-bit integers in **pico-USD** (`1 USD = 1_000_000_000_000`), customer retail price. JSON carries them as decimal strings (`"210000000000"`) plus a display string (`"USD 0.21"`). No floating point anywhere in accounting.
+- All amounts are signed 64-bit integers in **pico-USD**; JSON field names say so explicitly (`pico_usd`), never micro-USD or dollars (`1 USD = 1_000_000_000_000`), customer retail price. JSON carries them as decimal strings (`"210000000000"`) plus a display string (`"USD 0.21"`). No floating point anywhere in accounting.
 - Usage charges are rounded **up** to a whole pico-USD per call.
 - **Admission gate:** `ADMISSION_MIN = USD 0.21`. A call is admitted only when `available >= ADMISSION_MIN`.
 - **Top-up options** offered to clients: USD 25 and USD 50 (`[2500, 5000]` cents). The service never initiates purchases; ambulando-web sells them.
@@ -39,7 +39,7 @@ Every authenticated request carries `Authorization: Nostr <base64(event)>`, a NI
 - `u` tag: the exact absolute request URL (scheme, host, path and query) as configured in `PUBLIC_BASE_URL`.
 - `method` tag: the exact HTTP method.
 - `payload` tag: lowercase hex SHA-256 of the exact request body bytes. Required whenever a body is present. For relay calls this is the SHA-256 of the **ciphertext** body.
-- `created_at` within ±60 s of server time. Each event id is accepted once (replay cache, 10 minutes). Event ids are deterministic, so clients add a random `nonce` tag to every event; otherwise a same-second retry of an identical request is refused as a replay.
+- `created_at` within ±60 s of server time. Each event id is accepted once (replay cache, 10 minutes). Unknown tags are ignored. Event ids are deterministic, so clients SHOULD add a random `nonce` tag; without it a same-second retry of an identical request is refused as a replay (`401`), and the client simply re-signs.
 
 | Caller | Key | Routes |
 | --- | --- | --- |
@@ -127,12 +127,12 @@ admitted(held) -> dispatched -> settled
 held -> released   (only when no dispatch was ever recorded)
 ```
 
-1. **Admission** (one Postgres transaction, `SELECT … FOR UPDATE` on the billing account): grant exists for this agent, not revoked/expired; account has no debt and `available >= ADMISSION_MIN`; tariff active for the model. Inserts the call (unique `call_id`) and a hold of `ADMISSION_MIN` with the tariff version frozen on the call. N concurrent calls therefore need N × USD 0.21 available.
+1. **Admission** (one Postgres transaction, `SELECT … FOR UPDATE` on the billing account): grant exists for this agent, not revoked/expired; account has no debt and `available >= ADMISSION_MIN`; tariff active for the model. Inserts the call (unique `call_id`, bound to the authenticated agent, the grant's payer account, the model, the upstream host/path and the SHA-256 of the exact ciphertext body that the NIP-98 `payload` tag committed to) and a hold of `ADMISSION_MIN` with the tariff version frozen on the call. N concurrent calls therefore need N × USD 0.21 available.
 2. **Dispatch** is committed before the upstream request starts.
 3. **Settlement** from `X-Tinfoil-Usage-Metrics`: `charge = ceil(prompt_uncached × input + cached × cached_input + completion × output)` using the call's frozen tariff. The hold is released and the charge debited across lots in spend order in one transaction. If lots cannot cover the charge, the shortfall becomes `debt` (accepted modest per-call exposure; no worst-case reservation).
 4. **Uncertainty**: missing/unparseable usage, model mismatch in usage, unpriced dimensions (`web_search_calls > 0`, `other_cost_usd > 0`, cached tokens without a cached tariff), upstream reset, relay crash after dispatch → `pending_reconcile`. The hold stays; nothing is charged from a guess and nothing is released on a timeout. If the client disconnects, the relay keeps reading upstream (bounded by `DRAIN_TIMEOUT`, default 120 s, and `DRAIN_MAX_BYTES`) to obtain the trailer.
 5. **Release** only when the upstream request was never sent (admission succeeded, dispatch never committed, or the connection to upstream failed before any byte was written).
-6. **Duplicate `call_id`**: never re-dispatches. Returns `409 call_replayed` with the call receipt.
+6. **Duplicate `call_id`**: never re-dispatches, whatever headers or body accompany it. Returns `409 call_replayed` with the original receipt (including `ciphertext_sha256`), so a tampered header or reused id cannot move billing to another payer, grant or model.
 7. **Startup recovery**: calls left `held` without dispatch are released; calls left `dispatched` become `pending_reconcile`.
 8. **Reviewed resolution** (`POST /admin/v1/calls/:id/resolve`, admin-signed): `{"resolution":"settle","usage":{...},"evidence":"..."}`, `{"resolution":"release","evidence":"..."}` or `{"resolution":"write_off","evidence":"..."}`. Every resolution is an audited entry naming the administrator.
 
@@ -148,20 +148,20 @@ held -> released   (only when no dispatch was ever recorded)
   "account_id": "uuid",
   "owner": {"kind": "person", "npub": "npub1..."},
   "currency": "USD",
-  "available": {"pico": "0", "display": "USD 0.00"},
-  "monthly_included": {"pico": "...", "display": "...", "expires_at": "RFC3339|null"},
-  "purchased": {"pico": "...", "display": "..."},
-  "held": {"pico": "...", "display": "...", "open_calls": 0},
+  "available": {"pico_usd": "0", "display": "USD 0.00"},
+  "monthly_included": {"pico_usd": "...", "display": "...", "expires_at": "RFC3339|null"},
+  "purchased": {"pico_usd": "...", "display": "..."},
+  "held": {"pico_usd": "...", "display": "...", "open_calls": 0},
   "pending_reconcile": {"count": 0},
-  "debt": {"pico": "0", "display": "USD 0.00"},
-  "admission": {"state": "ok|insufficient_credit|debt", "minimum": {"pico": "210000000000", "display": "USD 0.21"}},
-  "topup_options_cents": [2500, 5000],
+  "debt": {"pico_usd": "0", "display": "USD 0.00"},
+  "admission": {"state": "ok|insufficient_credit|debt", "minimum": {"pico_usd": "210000000000", "display": "USD 0.21"}},
+  "topup_options_usd_cents": [2500, 5000],
   "as_of": "RFC3339"
 }
 ```
 
 `GET /v1/account/entries?account_id=&after=<cursor>&limit=` — keyset-paginated append-only history.
-`GET /v1/calls/:call_id` — receipt: state, model, tariff version, usage observation, charge, hold, timestamps. Visible to the agent that made it and to the payer account's owners.
+`GET /v1/calls/:call_id` — receipt: state, model, tariff version, `ciphertext_sha256`, usage observation, charge, hold, timestamps. This is the retrieval path for streaming or interrupted calls: settlement happens after the stream ends, so the host polls the receipt until it leaves `dispatched`. Visible to the agent that made it and to the payer account's owners.
 
 ## 7. Internal allocation API (ambulando-web → ledger)
 
@@ -194,7 +194,7 @@ JSON `{"error": "<code>", "message": "…", …}`. Relay errors before upstream 
 | --- | --- | --- |
 | 400 | `bad_request`, `upstream_not_allowed`, `missing_header`, `model_not_priced` | malformed or disallowed request |
 | 401 | `unauthenticated` | missing/invalid NIP-98, wrong URL/method/payload, stale, replayed |
-| 402 | `insufficient_credit` | below USD 0.21; body includes `available` and `topup_options_cents` |
+| 402 | `insufficient_credit` | below USD 0.21; body includes `available` and `topup_options_usd_cents` |
 | 402 | `account_debt` | outstanding debt must be repaid by allocation |
 | 403 | `grant_invalid` | grant missing, not for this agent, revoked or expired |
 | 403 | `forbidden` | caller lacks the role |

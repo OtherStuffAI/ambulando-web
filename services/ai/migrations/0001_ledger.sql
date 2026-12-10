@@ -83,6 +83,7 @@ CREATE TABLE calls (
   tariff_id text NOT NULL REFERENCES tariffs(id),
   upstream_host text NOT NULL,
   path text NOT NULL,
+  ciphertext_sha256 text NOT NULL,
   hold_amount bigint NOT NULL CHECK (hold_amount >= 0),
   state text NOT NULL CHECK (state IN ('held', 'dispatched', 'settled', 'released', 'pending_reconcile', 'resolved_released', 'resolved_written_off')),
   reason text,

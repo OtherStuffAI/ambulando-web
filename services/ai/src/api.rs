@@ -61,11 +61,11 @@ impl From<LedgerError> for ApiError {
             GrantInvalid(r) => ApiError { status: StatusCode::FORBIDDEN, body: json!({"error": "grant_invalid", "reason": r, "message": "The spend grant is missing, revoked, expired or for another agent."}) },
             InsufficientCredit { available } => ApiError {
                 status: StatusCode::PAYMENT_REQUIRED,
-                body: json!({"error": "insufficient_credit", "message": "At least USD 0.21 available managed AI credit is required. Top up USD 25 or USD 50.", "available": money::amount(available), "minimum": money::amount(money::ADMISSION_MIN), "topup_options_cents": money::TOPUP_OPTIONS_CENTS}),
+                body: json!({"error": "insufficient_credit", "message": "At least USD 0.21 available managed AI credit is required. Top up USD 25 or USD 50.", "available": money::amount(available), "minimum": money::amount(money::ADMISSION_MIN), "topup_options_usd_cents": money::TOPUP_OPTIONS_CENTS}),
             },
             AccountDebt { debt } => ApiError {
                 status: StatusCode::PAYMENT_REQUIRED,
-                body: json!({"error": "account_debt", "message": "A previous call exceeded available credit. Top up to continue.", "debt": money::amount(debt), "topup_options_cents": money::TOPUP_OPTIONS_CENTS}),
+                body: json!({"error": "account_debt", "message": "A previous call exceeded available credit. Top up to continue.", "debt": money::amount(debt), "topup_options_usd_cents": money::TOPUP_OPTIONS_CENTS}),
             },
             CallReplayed(receipt) => ApiError { status: StatusCode::CONFLICT, body: json!({"error": "call_replayed", "message": "This call id was already used; it is never dispatched twice.", "receipt": receipt}) },
             Conflict(code) => ApiError::new(StatusCode::CONFLICT, code, "Conflicts with an existing record."),
@@ -326,9 +326,10 @@ async fn infer(State(st): State<Shared>, method: Method, uri: Uri, headers: Head
         None => None,
     };
     let path = uri.path().strip_prefix("/v1/relay").unwrap_or("/").to_string();
+    let digest = auth::sha256_hex(&body);
     let _permits = permits(&st, &v.npub)?;
 
-    let admitted = ledger::admit(&st.pool, ledger::AdmitRequest { call_id, grant_id, agent_npub: &v.npub, model: &model, upstream_host: &host, path: &path }).await?;
+    let admitted = ledger::admit(&st.pool, ledger::AdmitRequest { call_id, grant_id, agent_npub: &v.npub, model: &model, upstream_host: &host, path: &path, ciphertext_sha256: &digest }).await?;
     let max_out = requested_max.map(|m| m.min(admitted.tariff.max_output_tokens as i64)).unwrap_or(admitted.tariff.max_output_tokens as i64);
 
     let mut req = http::Request::post(format!("{origin}{path}"));

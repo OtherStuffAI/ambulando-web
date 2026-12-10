@@ -8,11 +8,11 @@ use serde_json::json;
 use uuid::Uuid;
 
 async fn available(pool: &sqlx::PgPool, account: Uuid) -> i64 {
-    ledger::projection(pool, account).await.unwrap()["available"]["pico"].as_str().unwrap().parse().unwrap()
+    ledger::projection(pool, account).await.unwrap()["available"]["pico_usd"].as_str().unwrap().parse().unwrap()
 }
 
 fn req<'a>(call: Uuid, grant: Uuid, agent: &'a str) -> AdmitRequest<'a> {
-    AdmitRequest { call_id: call, grant_id: grant, agent_npub: agent, model: MODEL, upstream_host: "inference.tinfoil.sh", path: "/v1/chat/completions" }
+    AdmitRequest { call_id: call, grant_id: grant, agent_npub: agent, model: MODEL, upstream_host: "inference.tinfoil.sh", path: "/v1/chat/completions", ciphertext_sha256: "00" }
 }
 
 #[tokio::test]
@@ -55,7 +55,7 @@ async fn below_gate_and_zero_block_with_topup_offer() {
     }
     let proj = ledger::projection(&pool, p.account).await.unwrap();
     assert_eq!(proj["admission"]["state"], "insufficient_credit");
-    assert_eq!(proj["topup_options_cents"], json!([2500, 5000]));
+    assert_eq!(proj["topup_options_usd_cents"], json!([2500, 5000]));
 }
 
 #[tokio::test]
@@ -78,8 +78,8 @@ async fn settlement_spends_monthly_first_then_purchased_and_overrun_becomes_debt
         Outcome::Pending { reason } => panic!("{reason}"),
     }
     let proj = ledger::projection(&pool, p.account).await.unwrap();
-    assert_eq!(proj["purchased"]["pico"], (2500 * PICO_PER_CENT).to_string());
-    assert_eq!(proj["monthly_included"]["pico"], (5000 * PICO_PER_CENT - 900_000_000).to_string());
+    assert_eq!(proj["purchased"]["pico_usd"], (2500 * PICO_PER_CENT).to_string());
+    assert_eq!(proj["monthly_included"]["pico_usd"], (5000 * PICO_PER_CENT - 900_000_000).to_string());
     let receipt = ledger::call_receipt(&pool, c1).await.unwrap();
     assert_eq!(receipt["state"], "settled");
     assert_eq!(receipt["provider_cost_signal_usd"], "0.00045");
@@ -96,7 +96,7 @@ async fn settlement_spends_monthly_first_then_purchased_and_overrun_becomes_debt
     // The next top-up repays debt first.
     purchased(&pool, p.account, 5000, "stripe:cs_3:topup").await;
     let proj = ledger::projection(&pool, p.account).await.unwrap();
-    assert_eq!(proj["debt"]["pico"], "0");
+    assert_eq!(proj["debt"]["pico_usd"], "0");
     assert_eq!(ledger::audit(&pool).await.unwrap()["ok"], true);
 }
 
@@ -252,8 +252,8 @@ async fn reversal_removes_unspent_and_turns_spent_portion_into_debt() {
     ledger::mark_dispatched(&pool, c).await.unwrap();
     ledger::finish(&pool, c, Some("prompt=4000000,completion=0,model=test-model"), Some(200), None).await.unwrap(); // USD 1.20
     let r = ledger::reverse(&pool, "stripe:refund:re_1", "stripe:cs_r:topup", 2500, "allocator").await.unwrap();
-    assert_eq!(r["removed"]["pico"], (2380 * PICO_PER_CENT).to_string());
-    assert_eq!(r["debt_added"]["pico"], (120 * PICO_PER_CENT).to_string());
+    assert_eq!(r["removed"]["pico_usd"], (2380 * PICO_PER_CENT).to_string());
+    assert_eq!(r["debt_added"]["pico_usd"], (120 * PICO_PER_CENT).to_string());
     let again = ledger::reverse(&pool, "stripe:refund:re_1", "stripe:cs_r:topup", 2500, "allocator").await.unwrap();
     assert_eq!(again["replayed"], true);
     assert!(ledger::reverse(&pool, "stripe:refund:re_2", "stripe:cs_r:topup", 100, "allocator").await.is_err());

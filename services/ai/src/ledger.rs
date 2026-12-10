@@ -168,14 +168,14 @@ pub async fn projection(pool: &PgPool, account: Uuid) -> LResult<Value> {
         "owner": if owner_kind == "person" { json!({"kind": "person", "npub": owner_ref}) } else { json!({"kind": "workspace", "workspace_id": owner_ref}) },
         "currency": "USD",
         "available": money::amount(available),
-        "monthly_included": {"pico": b.monthly.to_string(), "display": money::display(b.monthly), "expires_at": b.monthly_expires},
+        "monthly_included": {"pico_usd": b.monthly.to_string(), "display": money::display(b.monthly), "expires_at": b.monthly_expires},
         "purchased": money::amount(b.purchased),
         "adopted": money::amount(b.adopted),
-        "held": {"pico": b.held.to_string(), "display": money::display(b.held), "open_calls": b.open_calls},
+        "held": {"pico_usd": b.held.to_string(), "display": money::display(b.held), "open_calls": b.open_calls},
         "pending_reconcile": {"count": b.pending},
         "debt": money::amount(b.debt),
         "admission": {"state": state, "minimum": money::amount(ADMISSION_MIN)},
-        "topup_options_cents": money::TOPUP_OPTIONS_CENTS,
+        "topup_options_usd_cents": money::TOPUP_OPTIONS_CENTS,
         "as_of": Utc::now(),
     }))
 }
@@ -376,7 +376,7 @@ pub async fn agent_status(pool: &PgPool, agent: &str) -> LResult<Value> {
         g["available_at_least_gate"] = json!(b.available() >= ADMISSION_MIN && b.debt == 0);
         out.push(g);
     }
-    Ok(json!({"version": 1, "agent_npub": agent, "grants": out, "topup_options_cents": money::TOPUP_OPTIONS_CENTS}))
+    Ok(json!({"version": 1, "agent_npub": agent, "grants": out, "topup_options_usd_cents": money::TOPUP_OPTIONS_CENTS}))
 }
 
 // ---------- calls ----------
@@ -388,6 +388,8 @@ pub struct AdmitRequest<'a> {
     pub model: &'a str,
     pub upstream_host: &'a str,
     pub path: &'a str,
+    /// SHA-256 of the exact ciphertext body (also committed by the NIP-98 payload tag).
+    pub ciphertext_sha256: &'a str,
 }
 
 pub struct Admitted {
@@ -427,8 +429,8 @@ pub async fn admit(pool: &PgPool, req: AdmitRequest<'_>) -> LResult<Admitted> {
         return Err(LedgerError::InsufficientCredit { available });
     }
     let ins = sqlx::query(
-        "INSERT INTO calls (id, account_id, grant_id, agent_npub, model, tariff_id, upstream_host, path, hold_amount, state)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'held') ON CONFLICT (id) DO NOTHING",
+        "INSERT INTO calls (id, account_id, grant_id, agent_npub, model, tariff_id, upstream_host, path, hold_amount, ciphertext_sha256, state)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'held') ON CONFLICT (id) DO NOTHING",
     )
     .bind(req.call_id)
     .bind(account)
@@ -439,6 +441,7 @@ pub async fn admit(pool: &PgPool, req: AdmitRequest<'_>) -> LResult<Admitted> {
     .bind(req.upstream_host)
     .bind(req.path)
     .bind(ADMISSION_MIN)
+    .bind(req.ciphertext_sha256)
     .execute(&mut *tx)
     .await?;
     if ins.rows_affected() == 0 {
@@ -598,6 +601,7 @@ pub async fn call_receipt(pool: &PgPool, call: Uuid) -> LResult<Value> {
     Ok(json!({
         "version": 1, "call_id": call, "account_id": r.get::<Uuid,_>("account_id"), "grant_id": r.get::<Uuid,_>("grant_id"),
         "agent_npub": r.get::<String,_>("agent_npub"), "model": r.get::<String,_>("model"), "tariff_id": r.get::<String,_>("tariff_id"),
+        "ciphertext_sha256": r.get::<String,_>("ciphertext_sha256"), "upstream_host": r.get::<String,_>("upstream_host"), "path": r.get::<String,_>("path"),
         "state": r.get::<String,_>("state"), "reason": r.get::<Option<String>,_>("reason"), "hold": money::amount(r.get("hold_amount")),
         "charge": r.get::<Option<i64>,_>("charge").map(money::amount), "usage": r.get::<Option<Value>,_>("usage"),
         "provider_cost_signal_usd": r.get::<Option<String>,_>("cost_signal"), "upstream_status": r.get::<Option<i32>,_>("upstream_status"),

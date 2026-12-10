@@ -213,7 +213,7 @@ async fn streams_ciphertext_unchanged_and_settles_from_trailer() {
     assert_eq!(e.seen.last_path.lock().unwrap().as_str(), "/v1/chat/completions");
 
     let r = e.wait_state(call, "settled").await;
-    assert_eq!(r["charge"]["pico"], (100 * 300_000 + 20 * 1_200_000).to_string());
+    assert_eq!(r["charge"]["pico_usd"], (100 * 300_000 + 20 * 1_200_000).to_string());
     assert_eq!(ledger::audit(&e.pool).await.unwrap()["ok"], true);
 }
 
@@ -236,7 +236,7 @@ async fn client_disconnect_drains_upstream_and_still_settles() {
     assert_eq!(&first[..], CHUNKS[0]);
     drop(res);
     let r = e.wait_state(call, "settled").await;
-    assert!(r["charge"]["pico"].as_str().unwrap() != "0");
+    assert!(r["charge"]["pico_usd"].as_str().unwrap() != "0");
 }
 
 #[tokio::test]
@@ -262,6 +262,7 @@ async fn duplicate_call_id_returns_receipt_without_second_upstream_request() {
     let v: Value = res.json().await.unwrap();
     assert_eq!(v["error"], "call_replayed");
     assert_eq!(v["receipt"]["state"], "settled");
+    assert_eq!(v["receipt"]["ciphertext_sha256"], ambulando_ai::auth::sha256_hex(CIPHERTEXT));
     assert_eq!(e.seen.requests.load(Ordering::SeqCst), 1);
 }
 
@@ -272,7 +273,7 @@ async fn insufficient_credit_is_refused_before_upstream() {
     assert_eq!(res.status(), 402);
     let v: Value = res.json().await.unwrap();
     assert_eq!(v["error"], "insufficient_credit");
-    assert_eq!(v["topup_options_cents"], serde_json::json!([2500, 5000]));
+    assert_eq!(v["topup_options_usd_cents"], serde_json::json!([2500, 5000]));
     assert_eq!(e.seen.requests.load(Ordering::SeqCst), 0);
 }
 

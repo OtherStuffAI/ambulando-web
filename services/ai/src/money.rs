@@ -50,12 +50,12 @@ pub fn parse_usd(s: &str) -> Option<i64> {
 
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct Amount {
-    pub pico: String,
+    pub pico_usd: String,
     pub display: String,
 }
 
 pub fn amount(pico: i64) -> Amount {
-    Amount { pico: pico.to_string(), display: display(pico) }
+    Amount { pico_usd: pico.to_string(), display: display(pico) }
 }
 
 #[cfg(test)]
