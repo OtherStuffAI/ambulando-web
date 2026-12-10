@@ -136,6 +136,23 @@ export class Store {
     return { users, has_more: rows.length > 50, next_cursor: rows.length > 50 ? users.at(-1)!.id : null };
   }
 
+  // ---------- credential rollout ----------
+  /** Read-only rollout gate: how many accounts could only sign in with a server-checked password today. */
+  async credentialReadiness() {
+    const users = await this.db.queryAll("users", { select: ["id", "password_hash"], order: [ORDER_ID] });
+    const creds = new Set((await this.db.queryAll("credentials", { select: ["id"], order: [ORDER_ID] })).map((r) => String(r.id)));
+    const live = new Set((await this.db.queryAll("sessions", { where: { expires_at: { gt: Date.now() } }, select: ["user_id"], order: [ORDER_ID] })).map((r) => String(r.user_id)));
+    let opaque = 0, legacyOnly = 0, legacyWithLiveSession = 0, keyOnly = 0;
+    for (const u of users) {
+      const id = String(u.id);
+      if (creds.has(id)) opaque++;
+      else if (u.password_hash) { legacyOnly++; if (live.has(id)) legacyWithLiveSession++; }
+      else keyOnly++;
+    }
+    return { total: users.length, opaque, legacy_password_only: legacyOnly, legacy_with_live_session: legacyWithLiveSession, key_only: keyOnly,
+      note: "legacy_password_only accounts can move to OPAQUE without sending a password through a live session, a Nostr extension or a saved key; the rest need verified-email recovery before the legacy route is retired." };
+  }
+
   // ---------- sessions ----------
   async createSession(tokenHash: string, userId: number, method: "nostr" | "password", expiresAt: number) {
     const now = Date.now();

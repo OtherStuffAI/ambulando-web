@@ -114,6 +114,48 @@ $("#recovery-request")?.addEventListener("click", async () => {
   catch (err: any) { out.textContent = err.message; out.hidden = false; }
 });
 
+// ---------- Saved-key sign-in (key never leaves the page) ----------
+const keyForm = $<HTMLFormElement>("#key-signin-form");
+let keyFormSk: Uint8Array | null = null;
+window.addEventListener("pagehide", () => { keyFormSk?.fill(0); keyFormSk = null; });
+keyForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showError(keyForm, null);
+  await withBusy($("button[type=submit]", keyForm), async () => {
+    try {
+      const d = decode(String(formData(keyForm).nsec ?? "").trim());
+      if (d.type !== "nsec") throw new Error("That is not a private key (nsec).");
+      const sk = d.data as Uint8Array;
+      const { challenge, kind } = await api("/api/auth/challenge");
+      const event = localSigner(sk).signEvent({ kind, created_at: Math.floor(Date.now() / 1000), tags: [["challenge", challenge]], content: "Sign in to Ambulando" });
+      const r = await api("/api/auth/nostr", { method: "POST", body: { event: await event } });
+      keyForm.reset();
+      if (r.user?.username && r.user.credentialScheme !== "opaque") {
+        keyFormSk = sk;
+        keyForm.hidden = true;
+        $("#key-password-form")!.hidden = false;
+      } else { sk.fill(0); location.href = "/account"; }
+    } catch (err: any) { showError(keyForm, err.message || "Key sign-in failed"); }
+  });
+});
+const keyPassword = $<HTMLFormElement>("#key-password-form");
+keyPassword?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showError(keyPassword, null);
+  await withBusy($("button[type=submit]", keyPassword), async () => {
+    try {
+      const d = formData(keyPassword);
+      if (d.password !== d.passwordConfirm) throw new Error("Passwords do not match");
+      if (String(d.password).length < 8) throw new Error("Password must be at least 8 characters");
+      const me = (await api("/api/me")).user;
+      const backup = await api("/api/me/backup");
+      await migrateCredentials(post, put, freshChallenge, me.username, d.password, keyFormSk!, backup.credential?.revision ?? 0);
+      keyFormSk?.fill(0); keyFormSk = null;
+      location.href = "/account";
+    } catch (err: any) { showError(keyPassword, err.message); }
+  });
+});
+
 /** Link only with a key the user just legitimately unlocked or created. No workspace or funding. */
 async function linkAccountKey(sk: Uint8Array, npub: string) {
   if (npubEncode(getPublicKey(sk)) !== npub) throw new Error("Account identity mismatch.");

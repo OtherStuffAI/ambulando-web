@@ -163,6 +163,17 @@ describe("legacy password account migration (password stays on the device)", () 
     expect((await opaqueLogin(recording(s.anon()).post, "sam@example.com", PASSWORD)).user.npub).toBe(npub);
   });
 
+  test("admin credential readiness counts accounts that still depend on a server-checked password", async () => {
+    const { s, c, npub } = await legacyAccount();
+    const before: any = await (await s.admin.get("/api/admin/credential-readiness")).json();
+    expect(before).toMatchObject({ legacy_password_only: 1, legacy_with_live_session: 1, opaque: 0 });
+    expect((await s.anon().get("/api/admin/credential-readiness")).status).toBe(401);
+    expect((await c.get("/api/admin/credential-readiness")).status).toBe(403);
+    await migrate(c, npub);
+    const after: any = await (await s.admin.get("/api/admin/credential-readiness")).json();
+    expect(after).toMatchObject({ legacy_password_only: 0, opaque: 1 });
+  });
+
   test("unmigrated legacy accounts get no password fallback hint; email recovery is truthfully unavailable", async () => {
     const { s } = await legacyAccount();
     const start: any = await (await s.anon().post("/api/auth/opaque/login/start", { identifier: "sam@example.com", startLoginRequest: (await import("@serenity-kit/opaque")).client.startLogin({ password: PASSWORD }).startLoginRequest })).json();

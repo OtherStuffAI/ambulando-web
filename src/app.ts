@@ -732,6 +732,10 @@ export async function createApp(opts: AppOptions = {}) {
       return json(await store.adminUserPage(raw));
     }
 
+    if (path === "/api/admin/credential-readiness" && m === "GET") {
+      return json(await store.credentialReadiness());
+    }
+
     if (path === "/api/admin/stripe") {
       if (m === "GET") return json({ stripe: await stripeView(), webhookUrl: `${origin(req)}/api/stripe/webhook` });
       if (m === "PUT") {
