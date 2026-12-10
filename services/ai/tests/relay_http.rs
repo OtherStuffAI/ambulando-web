@@ -355,3 +355,40 @@ async fn payer_endpoints_grant_revoke_and_account_projection() {
     let b = br#"{"source_ref":"x","account_id":"00000000-0000-0000-0000-000000000000","kind":"purchased","amount_cents":2500,"evidence":{"mode":"test"}}"#;
     assert_eq!(e.http.post(&iurl).header("authorization", testsign::header(&e.payer.keys, &iurl, "POST", b, now())).body(&b[..]).send().await.unwrap().status(), 403);
 }
+
+#[tokio::test]
+async fn another_agent_replaying_a_known_call_id_gets_no_receipt() {
+    let e = env(Mode::Stream, true, None).await;
+    let call = Uuid::new_v4();
+    e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap().bytes().await.unwrap();
+    e.wait_state(call, "settled").await;
+    // Agent B: own payer, own funded account, own valid grant.
+    let b_keys = nostr::key::Keys::generate();
+    let b_payer = payer(&e.pool).await;
+    purchased(&e.pool, b_payer.account, 2500, "fund-b").await;
+    let b_grant = grant(&e.pool, &b_payer, &npub(&b_keys)).await;
+    let url = format!("{}/v1/relay/v1/chat/completions", e.base);
+    let body: &'static [u8] = b"\x00\x00\x00\x02bb";
+    let res = e.http.post(&url).header("authorization", testsign::header(&b_keys, &url, "POST", body, now()))
+        .header("x-ambulando-call-id", call.to_string()).header("x-ambulando-grant-id", b_grant.to_string()).header("x-tinfoil-model", MODEL)
+        .header("x-tinfoil-enclave-url", "https://inference.tinfoil.sh").header("ehbp-encapsulated-key", "0123abcd".repeat(8)).body(body).send().await.unwrap();
+    assert_eq!(res.status(), 409);
+    let text = res.text().await.unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["error"], "call_id_unavailable");
+    assert!(v.get("receipt").is_none());
+    for leak in [e.payer.account.to_string(), ambulando_ai::auth::sha256_hex(CIPHERTEXT), e.grant.to_string(), npub(&e.agent)] {
+        assert!(!text.contains(&leak), "leaked {leak}");
+    }
+    // B's GET of A's call is also not found.
+    let gurl = format!("{}/v1/calls/{call}", e.base);
+    assert_eq!(e.http.get(&gurl).header("authorization", testsign::header(&b_keys, &gurl, "GET", b"", now())).send().await.unwrap().status(), 404);
+    // Same-agent replay keeps the original binding and receipt.
+    let res = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["error"], "call_replayed");
+    assert_eq!(v["receipt"]["grant_id"], e.grant.to_string());
+    assert_eq!(e.seen.requests.load(Ordering::SeqCst), 1);
+    // B's account was never touched.
+    assert_eq!(ledger::projection(&e.pool, b_payer.account).await.unwrap()["held"]["open_calls"], 0);
+}

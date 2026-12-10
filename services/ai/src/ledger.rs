@@ -398,8 +398,8 @@ pub struct Admitted {
 }
 
 pub async fn admit(pool: &PgPool, req: AdmitRequest<'_>) -> LResult<Admitted> {
-    if let Some(v) = call_receipt(pool, req.call_id).await.ok() {
-        return Err(LedgerError::CallReplayed(v));
+    if let Some(e) = replay_error(pool, req.call_id, req.agent_npub).await? {
+        return Err(e);
     }
     let g = sqlx::query("SELECT account_id, agent_npub, expires_at, revoked_at FROM grants WHERE id=$1").bind(req.grant_id).fetch_optional(pool).await?.ok_or(LedgerError::GrantInvalid("grant_not_found"))?;
     let account: Uuid = g.get("account_id");
@@ -446,11 +446,22 @@ pub async fn admit(pool: &PgPool, req: AdmitRequest<'_>) -> LResult<Admitted> {
     .await?;
     if ins.rows_affected() == 0 {
         drop(tx);
-        return Err(LedgerError::CallReplayed(call_receipt(pool, req.call_id).await?));
+        return Err(replay_error(pool, req.call_id, req.agent_npub).await?.unwrap_or(LedgerError::Conflict("call_id_unavailable")));
     }
     entry(&mut tx, account, "hold", None, 0, 0, ADMISSION_MIN, Some(req.call_id), &format!("hold:{}", req.call_id), req.agent_npub, json!({"tariff": tariff.id, "model": req.model})).await?;
     tx.commit().await?;
     Ok(Admitted { tariff, account_id: account })
+}
+
+/// A reused call id never re-dispatches. Only the agent that made the call receives its receipt; any other
+/// authenticated caller gets a neutral conflict with no account, billing or digest data (UUID secrecy is not authority).
+async fn replay_error(pool: &PgPool, call: Uuid, agent: &str) -> LResult<Option<LedgerError>> {
+    let owner: Option<String> = sqlx::query_scalar("SELECT agent_npub FROM calls WHERE id=$1").bind(call).fetch_optional(pool).await?;
+    Ok(match owner {
+        None => None,
+        Some(o) if o == agent => Some(LedgerError::CallReplayed(call_receipt(pool, call).await?)),
+        Some(_) => Some(LedgerError::Conflict("call_id_unavailable")),
+    })
 }
 
 /// Committed before any upstream byte is sent.

@@ -1,6 +1,6 @@
 # Ambulando account, checkout and setup contract — v1
 
-Status: **implemented in source, test mode only** (WP3). Owner: ambulando-web. Consumers: the website client, Ambulando Mac/Android onboarding (WP5/WP6). Money lives only in the AI service ledger ([ai-service-v1.md](ai-service-v1.md)); this website records provider objects and asks the ledger to allocate.
+Contract status: **v1 consumer contract** (2026-12-10). Implementation status: implemented in source and tested with in-process NStack/Stripe doubles, real Chrome and the real AI ledger binary; **test mode only, not deployed**. Owner: ambulando-web. Consumers: the website client, Ambulando Mac/Android onboarding (WP5/WP6). Money lives only in the AI service ledger ([ai-service-v1.md](ai-service-v1.md)); this website records provider objects and asks the ledger to allocate.
 
 ## 1. Password-local credentials
 

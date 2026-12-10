@@ -274,3 +274,29 @@ async fn ledger_history_and_tariffs_are_immutable() {
     changed.output += 1;
     assert!(matches!(ledger::create_tariff(&pool, &changed, "", "t").await, Err(LedgerError::Conflict("tariff_conflict"))));
 }
+
+#[tokio::test]
+async fn racing_call_id_from_two_agents_leaks_no_receipt_to_the_loser() {
+    let pool = fresh_db().await;
+    install_tariff(&pool).await;
+    let (pa, pb) = (payer(&pool).await, payer(&pool).await);
+    purchased(&pool, pa.account, 2500, "a").await;
+    purchased(&pool, pb.account, 2500, "b").await;
+    let (agent_a, agent_b) = (npub(&nostr::key::Keys::generate()), npub(&nostr::key::Keys::generate()));
+    let (ga, gb) = (grant(&pool, &pa, &agent_a).await, grant(&pool, &pb, &agent_b).await);
+    for _ in 0..20 {
+        let call = Uuid::new_v4();
+        let (p1, p2, a1, a2) = (pool.clone(), pool.clone(), agent_a.clone(), agent_b.clone());
+        let h1 = tokio::spawn(async move { ledger::admit(&p1, req(call, ga, &a1)).await });
+        let h2 = tokio::spawn(async move { ledger::admit(&p2, req(call, gb, &a2)).await });
+        let (r1, r2) = (h1.await.unwrap(), h2.await.unwrap());
+        assert!(r1.is_ok() ^ r2.is_ok(), "exactly one admission wins");
+        for r in [r1, r2] {
+            match r {
+                Ok(_) => {}
+                Err(LedgerError::Conflict("call_id_unavailable")) => {}
+                Err(other) => panic!("loser must get a neutral conflict, got {other:?}"),
+            }
+        }
+    }
+}

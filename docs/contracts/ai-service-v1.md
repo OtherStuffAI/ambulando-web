@@ -1,6 +1,7 @@
 # Ambulando AI service contract — v1
 
-Status: **proposal, implementation in progress** (WP4). Owner: ambulando-web repository, `services/ai`. Consumers: the native agent host (Mac/Android, WP1/WP2/WP5/WP6) and ambulando-web (WP3). Breaking changes require `v2` paths; additive fields may appear in `v1` responses and clients must ignore unknown fields.
+Contract status: **frozen v1 consumer contract** (2026-12-10; aligned with native-ip `docs/local-agent-contracts-v1.md` §5).
+Implementation status: implemented in `services/ai`, tested on disposable PostgreSQL with a loopback fake upstream. **Not yet verified live**: no deployment, no real Tinfoil key or tariff, no official-client attestation/EHBP/streaming/usage test against a real enclave. Owner: ambulando-web repository, `services/ai`. Consumers: the native agent host (Mac/Android, WP1/WP2/WP5/WP6) and ambulando-web (WP3). Breaking changes require `v2` paths; additive fields may appear in `v1` responses and clients must ignore unknown fields.
 
 The service has two jobs:
 
@@ -132,7 +133,7 @@ held -> released   (only when no dispatch was ever recorded)
 3. **Settlement** from `X-Tinfoil-Usage-Metrics`: `charge = ceil(prompt_uncached × input + cached × cached_input + completion × output)` using the call's frozen tariff. The hold is released and the charge debited across lots in spend order in one transaction. If lots cannot cover the charge, the shortfall becomes `debt` (accepted modest per-call exposure; no worst-case reservation).
 4. **Uncertainty**: missing/unparseable usage, model mismatch in usage, unpriced dimensions (`web_search_calls > 0`, `other_cost_usd > 0`, cached tokens without a cached tariff), upstream reset, relay crash after dispatch → `pending_reconcile`. The hold stays; nothing is charged from a guess and nothing is released on a timeout. If the client disconnects, the relay keeps reading upstream (bounded by `DRAIN_TIMEOUT`, default 120 s, and `DRAIN_MAX_BYTES`) to obtain the trailer.
 5. **Release** only when the upstream request was never sent (admission succeeded, dispatch never committed, or the connection to upstream failed before any byte was written).
-6. **Duplicate `call_id`**: never re-dispatches, whatever headers or body accompany it. Returns `409 call_replayed` with the original receipt (including `ciphertext_sha256`), so a tampered header or reused id cannot move billing to another payer, grant or model.
+6. **Duplicate `call_id`**: never re-dispatches, whatever headers or body accompany it. For the agent that made the call it returns `409 call_replayed` with the original receipt (including `ciphertext_sha256`), so a tampered header or reused id cannot move billing to another payer, grant or model. Any other authenticated agent gets `409 call_id_unavailable` with no receipt, account or digest data.
 7. **Startup recovery**: calls left `held` without dispatch are released; calls left `dispatched` become `pending_reconcile`.
 8. **Reviewed resolution** (`POST /admin/v1/calls/:id/resolve`, admin-signed): `{"resolution":"settle","usage":{...},"evidence":"..."}`, `{"resolution":"release","evidence":"..."}` or `{"resolution":"write_off","evidence":"..."}`. Every resolution is an audited entry naming the administrator.
 
@@ -199,7 +200,8 @@ JSON `{"error": "<code>", "message": "…", …}`. Relay errors before upstream 
 | 402 | `account_debt` | outstanding debt must be repaid by allocation |
 | 403 | `grant_invalid` | grant missing, not for this agent, revoked or expired |
 | 403 | `forbidden` | caller lacks the role |
-| 409 | `call_replayed` | duplicate call id; body includes the receipt |
+| 409 | `call_replayed` | duplicate call id from the same agent; body includes the receipt |
+| 409 | `call_id_unavailable` | call id already used by another agent; no data returned |
 | 409 | `grant_conflict`, `allocation_conflict` | idempotency key reused with different terms |
 | 413 | `body_too_large` | `MAX_REQUEST_BYTES` exceeded |
 | 429 | `rate_limited` | per-agent/global concurrency or rate limits |
