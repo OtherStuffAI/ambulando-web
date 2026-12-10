@@ -1,7 +1,7 @@
 {
   "status": "proposed — not installed or activated anywhere; requires administrator install + activation",
   "tariff": {
-    "id": "gpt-oss-120b@tinfoil-list-2026-12-10-x2",
+    "id": "gpt-oss-120b_tinfoil-list-2026-12-10_x2",
     "model": "gpt-oss-120b",
     "input_pico_per_token": 300000,
     "cached_input_pico_per_token": null,

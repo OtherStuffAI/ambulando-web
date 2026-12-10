@@ -18,6 +18,8 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 pub const USAGE_HEADER: &str = "x-tinfoil-usage-metrics";
+/// Client-error statuses that Tinfoil documents as unbilled when returned before the enclave opened the request.
+pub const UNBILLED_REJECTIONS: [u16; 9] = [400, 401, 402, 403, 404, 405, 413, 415, 422];
 pub const ROUTER_HOST_HEADER: &str = "tinfoil-router-host";
 
 /// Decides which upstream origins may receive the Tinfoil key.

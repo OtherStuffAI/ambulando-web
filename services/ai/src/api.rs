@@ -376,6 +376,9 @@ async fn infer(State(st): State<Shared>, method: Method, uri: Uri, headers: Head
         return Err(ApiError::new(StatusCode::BAD_GATEWAY, "upstream_unavailable", "Upstream redirect refused."));
     }
     let status = res.status;
+    // Tinfoil: "Failed or rejected requests are not billed" (tinfoil.sh/pricing). A client-error status with no EHBP response
+    // nonce was produced before the enclave opened the request (EHBP §5.3); without usage it is released, not held.
+    let rejected_before_enclave = relay::UNBILLED_REJECTIONS.contains(&status.as_u16()) && !res.headers.contains_key("ehbp-response-nonce");
     let header_usage = res.headers.get(relay::USAGE_HEADER).and_then(|v| v.to_str().ok()).map(String::from);
     let mut out_headers = HeaderMap::new();
     relay::copy_response_headers(&res.headers, &mut out_headers);
@@ -388,6 +391,13 @@ async fn infer(State(st): State<Shared>, method: Method, uri: Uri, headers: Head
     tokio::spawn(async move {
         let _permits = _permits;
         let r = relay::pump(res.body, header_usage, tx, drain, drain_max, total).await;
+        if rejected_before_enclave && r.usage.is_none() && r.failure.is_none() {
+            match ledger::release_unsent(&pool, call_id, &format!("upstream_rejected_unbilled_{}", status.as_u16()), true).await {
+                Ok(()) => tracing::info!(call = %call_id, status = status.as_u16(), "released: upstream rejected before enclave"),
+                Err(e) => tracing::error!(call = %call_id, error = ?e, "release after rejection failed"),
+            }
+            return;
+        }
         match ledger::finish(&pool, call_id, r.usage.as_deref(), Some(status.as_u16()), r.failure).await {
             Ok(ledger::Outcome::Settled { charge }) => tracing::info!(call = %call_id, charge, bytes = r.bytes, client_gone = r.client_gone, "settled"),
             Ok(ledger::Outcome::Pending { reason }) => tracing::warn!(call = %call_id, %reason, bytes = r.bytes, client_gone = r.client_gone, "pending_reconcile"),

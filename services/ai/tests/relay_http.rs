@@ -23,6 +23,8 @@ enum Mode {
     NoTrailer,
     Slow,
     HeaderUsage,
+    Reject401,
+    Reject401WithNonce,
 }
 
 #[derive(Default)]
@@ -52,6 +54,17 @@ async fn fake_upstream(mode: Mode, seen: Arc<Seen>) -> u16 {
                         let body = req.into_body().collect().await.unwrap().to_bytes();
                         *seen.last_body.lock().unwrap() = body.to_vec();
                         let usage = "prompt=100,completion=20,total=120,model=test-model,cost_usd=0.00004";
+                        if matches!(mode, Mode::Reject401 | Mode::Reject401WithNonce) {
+                            let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(1);
+                            let _ = tx.send(Ok(Frame::data(Bytes::from_static(b"{\"error\":{\"code\":\"invalid_api_key\"}}")))).await;
+                            drop(tx);
+                            let mut res = http::Response::new(StreamBody::new(tokio_stream::wrappers::ReceiverStream::new(rx)));
+                            *res.status_mut() = http::StatusCode::UNAUTHORIZED;
+                            if mode == Mode::Reject401WithNonce {
+                                res.headers_mut().insert("ehbp-response-nonce", "ab".repeat(32).parse().unwrap());
+                            }
+                            return Ok::<_, Infallible>(res);
+                        }
                         let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(8);
                         tokio::spawn(async move {
                             for c in CHUNKS {
@@ -391,4 +404,22 @@ async fn another_agent_replaying_a_known_call_id_gets_no_receipt() {
     assert_eq!(e.seen.requests.load(Ordering::SeqCst), 1);
     // B's account was never touched.
     assert_eq!(ledger::projection(&e.pool, b_payer.account).await.unwrap()["held"]["open_calls"], 0);
+}
+
+#[tokio::test]
+async fn pre_enclave_rejection_is_released_but_enclave_rejection_stays_pending() {
+    let e = env(Mode::Reject401, true, None).await;
+    let call = Uuid::new_v4();
+    let res = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
+    assert_eq!(res.status(), 401);
+    res.bytes().await.unwrap();
+    let r = e.wait_state(call, "released").await;
+    assert_eq!(r["reason"], "upstream_rejected_unbilled_401");
+    assert_eq!(ledger::projection(&e.pool, e.payer.account).await.unwrap()["held"]["open_calls"], 0);
+
+    let e = env(Mode::Reject401WithNonce, true, None).await;
+    let call = Uuid::new_v4();
+    e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap().bytes().await.unwrap();
+    let r = e.wait_state(call, "pending_reconcile").await;
+    assert_eq!(r["reason"], "missing_usage");
 }
