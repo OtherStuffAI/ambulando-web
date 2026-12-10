@@ -1,5 +1,6 @@
 import { creditRequest } from "../shared/credit-request.ts";
 import { initCredits, adminCredits } from "./credits.ts";
+import { initAiCredit, initSetup } from "./ai.ts";
 import { canonicalPreset } from "../preset-avatars.ts";
 import { generateSecretKey, getPublicKey } from "applesauce-core/helpers/keys";
 import { npubEncode, nsecEncode } from "applesauce-core/helpers/pointers";
@@ -326,7 +327,10 @@ if (profile && accountRoot) {
   })();
   initChiefOfStaff(accountRoot, npub, needsPassword);
   initCredits($("#credits-root")!, sharedCreditRequest, needsPassword);
+  initAiCredit($("#ai-root")!, api);
 }
+const setupRoot = $("#setup-root");
+if (setupRoot) initSetup(setupRoot, api);
 
 async function sharedCreditRequest(path: string, init: { method?: string; body?: unknown } = {}, password?: string) {
   if (!signerRoot) throw new Error("Sign in required.");

@@ -10,10 +10,12 @@ import { SEED_COHORT } from "./seed.ts";
 import { SecretBox } from "./secrets.ts";
 import { realStripe, verifyStripeSignature, type StripeClient, type StripeFactory, type CheckoutSession } from "./stripe.ts";
 import type { BackupBundle } from "./shared/backup.ts";
-import { renderPage } from "./views.ts";
+import { renderPage, setupPage } from "./views.ts";
 import { clientBundle, APP_CSS } from "./assets.ts";
 import { WEBSITE_BUILD } from "./version.ts";
 import { Credentials, CredentialError } from "./credentials.ts";
+import { Commerce, CommerceError, type WorkspaceProvisioner } from "./commerce.ts";
+import { AiLedger, AiLedgerError } from "./ai-ledger.ts";
 
 export const AUTH_KIND = 22242;
 const SESSION_TTL_MS = 14 * 24 * 3600_000;
@@ -25,6 +27,9 @@ export interface AppOptions {
   stripeFactory?: StripeFactory;
   /** Injected NStack client (tests); otherwise built from config.nstack. */
   nstack?: NstackDb;
+  /** Injected AI ledger client (tests); otherwise built from config.aiServiceUrl and the app key. */
+  aiLedger?: AiLedger | null;
+  provisioner?: WorkspaceProvisioner;
 }
 
 export type { User } from "./store.ts";
@@ -62,6 +67,7 @@ export async function createApp(opts: AppOptions = {}) {
   const courseCredits = new CourseCredits(nstack, config);
   const box = await SecretBox.create({ secretKey: config.secretKey });
   const credentials = await Credentials.create(nstack, box);
+  const aiLedger = opts.aiLedger !== undefined ? opts.aiLedger : config.aiServiceUrl && config.nstack ? new AiLedger(config.aiServiceUrl, config.nstack.appSecret, config.nstack.fetch) : null;
   const stripeFactory = opts.stripeFactory ?? realStripe;
   const loginAttempts = new Map<string, { n: number; reset: number }>();
 
@@ -93,6 +99,8 @@ export async function createApp(opts: AppOptions = {}) {
     const { sk } = await stripeSettings();
     return sk ? stripeFactory(sk) : null;
   }
+
+  const commerce = new Commerce(nstack, aiLedger, async () => (await stripeView()).mode as "test" | "live" | null, config.commerceLiveEnabled, opts.provisioner);
 
   // ---------- sessions / auth ----------
   const cookieName = "amb_session";
@@ -127,6 +135,28 @@ export async function createApp(opts: AppOptions = {}) {
     if (!s.isAdmin) throw new HttpError(403, "Admin access required", "forbidden");
     return s;
   };
+
+  /** Session cookie, or (native apps) an exact-request NIP-98 signature by the account key. Event ids are single-use. */
+  async function payerFrom(req: Request, url: URL, raw = ""): Promise<User> {
+    const session = await currentSession(req);
+    if (session) return session.user;
+    const h = req.headers.get("authorization");
+    if (!h?.startsWith("Nostr ")) throw new HttpError(401, "Sign in required", "unauthenticated");
+    let ev: any;
+    try { ev = JSON.parse(Buffer.from(h.slice(6), "base64").toString("utf8")); } catch { throw new HttpError(401, "Invalid authorization", "unauthenticated"); }
+    const tag = (n: string) => (ev?.tags ?? []).filter((t: string[]) => t[0] === n).map((t: string[]) => t[1]);
+    const expectedUrl = `${origin(req)}${url.pathname}${url.search}`;
+    let valid = false;
+    try { valid = ev.kind === 27235 && verifyEvent(ev); } catch { valid = false; }
+    const payload = tag("payload");
+    if (!valid || Math.abs(Date.now() / 1000 - ev.created_at) > 60 || tag("u").length !== 1 || tag("u")[0] !== expectedUrl || tag("method")[0]?.toUpperCase() !== req.method
+      || (raw ? payload.length !== 1 || payload[0] !== sha(raw) : payload.length > 1)) throw new HttpError(401, "Invalid authorization", "unauthenticated");
+    if (!(await nstack!.insert("auth_challenges", `nip98:${ev.id}`, { expires_at: Date.now() + 10 * 60_000 }))) throw new HttpError(401, "Authorization already used", "unauthenticated");
+    const user = await store.userByPubkey(ev.pubkey);
+    if (!user) throw new HttpError(401, "No account for this key", "unauthenticated");
+    return user;
+  }
+  const payer = (u: User) => ({ id: u.id, npub: u.npub, email: u.email });
 
   function userView(u: User, isAdmin = false) {
     return { id: u.id, npub: u.npub, username: u.username, email: u.email, displayName: u.display_name, avatarUrl: u.avatar_url, agentName: u.agent_name, agentNpub: u.agent_npub, agentAvatar: u.agent_avatar, agentRole: u.agent_role, hasAgentKey: !!u.encrypted_agent_nsec, hasPassword: !!u.password_hash, hasBackup: !!u.backup_json, isAdmin };
@@ -385,6 +415,44 @@ export async function createApp(opts: AppOptions = {}) {
       return json({ user: await userViewFull(user, s.isAdmin), credential: { scheme: "opaque", revision: saved.revision, ksf: saved.ksf } });
     }
 
+    if (path === "/api/ai/account" && m === "GET") {
+      const u = await payerFrom(req, url);
+      return json(await commerce.accountView(payer(u)));
+    }
+    if (path === "/api/ai/topups" && m === "POST") {
+      const raw = await req.text();
+      const u = await payerFrom(req, url, raw);
+      const b = JSON.parse(raw || "{}");
+      return json(await commerce.startTopup(payer(u), Number(b.amountCents), await stripeClient(), origin(req), b.returnTo === "app" ? "app" : "web"));
+    }
+    let tm = path.match(/^\/api\/ai\/topups\/([0-9a-f-]{36})$/);
+    if (tm && m === "GET") return json(await commerce.refreshTopup(tm[1], payer(await payerFrom(req, url)), await stripeClient()));
+    if (path === "/api/ai/retry" && m === "POST") {
+      const raw = await req.text();
+      return json(await commerce.retryFailed(payer(await payerFrom(req, url, raw)), await stripeClient()));
+    }
+    if (path === "/api/cloud/setup" && m === "POST") {
+      const raw = await req.text();
+      const u = await payerFrom(req, url, raw);
+      const b = JSON.parse(raw || "{}");
+      return json(await commerce.startCloud(payer(u), await stripeClient(), origin(req), b.returnTo === "app" ? "app" : "web"));
+    }
+    tm = path.match(/^\/api\/cloud\/setup\/([0-9a-f-]{36})$/);
+    if (tm && m === "GET") return json(await commerce.refreshCloud(tm[1], payer(await payerFrom(req, url)), await stripeClient()));
+    tm = path.match(/^\/api\/cloud\/setup\/([0-9a-f-]{36})\/return$/);
+    if (tm && m === "POST") {
+      const raw = await req.text();
+      return json(await commerce.issueReturn(tm[1], payer(await payerFrom(req, url, raw))));
+    }
+    if (path === "/api/cloud/return/redeem" && m === "POST") {
+      const b = await body(req);
+      const attemptId = String(b.attemptId ?? "");
+      const a = /^[0-9a-f-]{36}$/.test(attemptId) ? await nstack!.get("setup_attempts", attemptId) : null;
+      if (!a) throw new HttpError(404, "Setup not found");
+      await Credentials.verifyProof(b.proof, npubToHex(a.npub) ?? "", "setup-return", (token) => commerce.consumeReturn(attemptId, token, a.npub));
+      return json({ ready: await commerce.attemptView(attemptId) });
+    }
+
     if (path === "/api/auth/login" && m === "POST") {
       if (!config.legacyPasswordLogin) throw new HttpError(410, "Password sign-in now happens on your device. Update the app or use the website sign-in.", "legacy_login_retired");
       const b = await body(req);
@@ -528,13 +596,16 @@ export async function createApp(opts: AppOptions = {}) {
       const ev = JSON.parse(raw);
       if (await store.beginStripeEvent(ev.id)) return json({ received: true, duplicate: true });
       const obj = ev.data?.object;
-      if (/^checkout\.session\.(completed|async_payment_succeeded|async_payment_failed|expired)$/.test(ev.type) && obj?.client_reference_id) {
+      const commerceRef = typeof obj?.client_reference_id === "string" && /^(setup|topup):/.test(obj.client_reference_id);
+      if (!commerceRef && /^checkout\.session\.(completed|async_payment_succeeded|async_payment_failed|expired)$/.test(ev.type) && obj?.client_reference_id) {
         const enrId = enrollmentId(obj.client_reference_id);
         if (ev.type === "checkout.session.async_payment_failed") {
           const enr = await store.enrolmentById(enrId);
           if (enr) await store.markFailed(enr);
         } else await settle(enrId, obj, true);
       }
+      // Commerce work that is still retryable leaves the event unfinished so Stripe redelivers it.
+      if (!(await commerce.handleEvent(ev, await stripeClient()))) return json({ received: true, retry: true }, 500);
       await store.finishStripeEvent(ev.id);
       return json({ received: true });
     }
@@ -776,6 +847,8 @@ export async function createApp(opts: AppOptions = {}) {
     }
     if (path === "/login") return html(200, "Sign in", "login", loginPage());
     if (path === "/account") return html(200, "Your account", "account", accountPage(ctx.user, s?.method));
+    const setupMatch = path.match(/^\/setup\/([0-9a-f-]{36})$/);
+    if (setupMatch) return html(200, "Ambulando Cloud setup", "setup", ctx.user ? setupPage(setupMatch[1], url.searchParams.get("return") === "app" ? "app" : "web") : accountPage(null));
     if (path === "/admin") return html(200, "Admin", "admin", adminPage(ctx.user));
     return null;
   }
@@ -808,7 +881,8 @@ export async function createApp(opts: AppOptions = {}) {
       return await staticFile(url);
     } catch (e) {
       if (e instanceof CourseCreditError) return json({ error: e.message, code: "course_credit_unavailable" }, e.status);
-      if (e instanceof HttpError || e instanceof CredentialError) return json({ error: e.message, code: e.code }, e.status);
+      if (e instanceof HttpError || e instanceof CredentialError || e instanceof CommerceError) return json({ error: e.message, code: e.code }, e.status);
+      if (e instanceof AiLedgerError) return json({ error: e.message, code: e.code ?? "ai_service_error", ...(e.body?.topup_options_usd_cents ? { topup_options_usd_cents: e.body.topup_options_usd_cents } : {}) }, e.status >= 500 ? 503 : e.status);
       if (e instanceof NstackError) {
         console.error("NStack error", e.status, e.code, e.message);
         return json({ error: "The service is temporarily unavailable. Please try again shortly.", code: "storage_unavailable" }, 503, { "retry-after": "5" });

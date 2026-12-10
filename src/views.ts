@@ -157,7 +157,7 @@ export function accountPage(user: PageCtx["user"], authMethod = "password") {
   const avatar = user.avatarUrl ? `<img class="profile-avatar" id="profile-avatar" src="${esc(user.avatarUrl)}" alt="" width="64" height="64" referrerpolicy="no-referrer">` : `<span class="profile-avatar profile-avatar-empty" id="profile-avatar" aria-hidden="true">${esc((user.displayName || "?").slice(0, 1).toUpperCase())}</span>`;
   const presets = PRESET_AVATARS.map((g) => `<button class="preset" type="button" data-preset="${esc(presetAvatar(g))}" aria-label="Preset avatar ${esc(g)}"><img src="${esc(presetAvatar(g))}" alt="" width="44" height="44"></button>`).join("");
   return `<section class="wrap section" id="account-root" data-npub="${esc(user.npub)}" data-auth-method="${esc(authMethod)}"><p class="eyebrow">Your account</p><h1>Hello${user.displayName ? ", " + esc(user.displayName) : ""}</h1>
-<div class="card"><h2>Your Cloud plan</h2><p>Monthly usage remaining: unavailable. Cloud is coming soon; we are not accepting Cloud payments yet. Your account and training enrolment do not create a hosted workspace.</p><a href="/#offers">View offers and availability</a></div>
+<div id="ai-root" class="card" aria-live="polite"><h2>Managed AI credit</h2><p class="muted">Loading…</p></div>
 <div id="credits-root" class="card" aria-live="polite"></div>
 <div class="two">
 <div class="card form"><h2>Profile</h2><div class="profile-head">${avatar}<p class="muted small" id="profile-sync">Your name and picture sync with your Nostr profile (kind 0).</p></div>
@@ -189,6 +189,15 @@ export function accountPage(user: PageCtx["user"], authMethod = "password") {
 <div class="form-error" id="cos-error" role="alert" hidden></div>
 <div class="wizard-nav"><button class="btn btn-outline" type="button" id="cos-back">Back</button><button class="btn btn-primary" type="button" id="cos-next">Continue</button></div></div></div>
 <div class="card" style="margin-top:24px"><h2>Your courses</h2><div id="my-courses" class="muted">Loading…</div></div></section>`;
+}
+
+/** Cloud setup status after checkout; polls the verified server state and offers the one-use return to the app. */
+export function setupPage(attemptId: string, returnTo: string) {
+  return `<section class="wrap section narrow" id="setup-root" data-attempt="${esc(attemptId)}" data-return="${esc(returnTo)}"><div class="card form"><p class="eyebrow">Ambulando Cloud</p><h1>Setting up your plan</h1>
+<p class="muted">We confirm your payment with Stripe before anything is credited. A redirect alone never counts as payment.</p>
+<ol class="setup-steps"><li data-step="payment">Payment verified</li><li data-step="ai">USD 50 managed AI credit for this billing period</li><li data-step="workspace">Hosted workspace (5 GB)</li></ol>
+<div id="setup-status" role="status">Checking…</div><div class="form-error" role="alert" hidden></div>
+<div id="setup-actions"></div></div></section>`;
 }
 
 export function adminPage(user: PageCtx["user"]) {

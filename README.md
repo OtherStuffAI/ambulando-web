@@ -19,6 +19,14 @@ Cloud is US$50/month for one hosted NStack workspace, up to 5GB storage and US$5
 
 The website presents these terms with unavailable Cloud and Overflow purchase controls. Current shared NStack account contracts do not implement Cloud subscription lifecycle, expiring monthly buckets or allowance-first spend ordering. No website ledger substitutes for them. Cohort booking and paid enrolment are implemented; they do not provision a personal hosted workspace. Existing cohorts, paid enrolments, encrypted identities and financial history are preserved. New empty-namespace cohort seed and new editor defaults use US$200; existing records are never repriced by startup.
 
+## Local agents: accounts, managed AI credit and Cloud setup
+
+- Contracts: [`docs/contracts/account-v1.md`](docs/contracts/account-v1.md) (OPAQUE + NIP-49 credentials, Cloud subscription, top-ups, setup attempts, return to app) and [`docs/contracts/ai-service-v1.md`](docs/contracts/ai-service-v1.md) (Rust relay and single managed-AI ledger in [`services/ai`](services/ai)).
+- Passwords stay on the device: OPAQUE (`@serenity-kit/opaque` 1.1.0) proves them and the NIP-49 identity backup is returned only after authentication. Existing password accounts migrate after a local unlock; legacy password signup is retired.
+- Cloud (USD 50/month) and USD 25/50 top-ups use hosted Stripe Checkout in **test mode** (`COMMERCE_LIVE_ENABLED=true` is required for live). Verified invoices and sessions allocate once each in the AI ledger. Hosted workspace provisioning is blocked on a demonstrated NStack funding-contract gap and reported as such.
+- Env: `AI_SERVICE_URL` (AI service origin; its `ALLOCATOR_NPUBS` must list this website's app npub), `COMMERCE_LIVE_ENABLED`, `LEGACY_PASSWORD_LOGIN` (default on, pending decision), `LEGACY_PASSWORD_SIGNUP` (default off).
+- Real cross-service test: `services/ai/scripts/website-integration.sh` (disposable PostgreSQL + actual `ambulando-ai` binary; synthetic keys; removed on exit).
+
 ## Training signup app (Bun + NStack + Applesauce)
 
 All site data (users, sessions, cohorts, enrolments, seats, Stripe events, settings) lives in this site's own **NStack app namespace** (`https://nstack.otherstuff.ai`, generic app-signed relational API). The app owns its schema (`src/schema.ts`, checksummed append-only migrations) and business rules; NStack owns isolation and authority. There is no local database and no durable local file.

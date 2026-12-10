@@ -168,6 +168,7 @@ held -> released   (only when no dispatch was ever recorded)
 Signed by an `ALLOCATOR_NPUBS` key. Every operation is idempotent by `source_ref`; same `source_ref` with identical parameters replays the original result, different parameters return `409 allocation_conflict`.
 
 - `POST /internal/v1/accounts` `{ "owner_kind": "person"|"workspace", "owner_ref": "npub1…|workspace-id", "admin_npubs": ["npub1…"] }` → account (idempotent on owner).
+- `POST /internal/v1/accounts/projection` `{ "owner_kind": "person", "owner_ref": "npub1…" }` → the §6 account projection (opens a zero account if missing). Read-only for the website, which cannot sign as a locked password user.
 - `POST /internal/v1/allocations`
 
 ```json

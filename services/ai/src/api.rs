@@ -122,6 +122,7 @@ pub fn router(st: Shared) -> Router {
         .route("/v1/relay/v1/chat/completions", post(infer))
         .route("/v1/relay/v1/responses", post(infer))
         .route("/internal/v1/accounts", post(internal_account))
+        .route("/internal/v1/accounts/projection", post(internal_projection))
         .route("/internal/v1/allocations", post(internal_allocation))
         .route("/internal/v1/reversals", post(internal_reversal))
         .route("/admin/v1/pending", get(admin_pending))
@@ -419,6 +420,25 @@ async fn internal_account(State(st): State<Shared>, method: Method, uri: Uri, he
     }
     let id = ledger::ensure_account(&st.pool, &b.owner_kind, &b.owner_ref, &b.admin_npubs).await?;
     Ok(Json(json!({"account_id": id, "owner_kind": b.owner_kind, "owner_ref": b.owner_ref})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectionBody {
+    owner_kind: String,
+    owner_ref: String,
+}
+
+/// Read-only balance projection for the website (which cannot sign as a locked password user).
+async fn internal_projection(State(st): State<Shared>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Json<Value>> {
+    let v = authenticate(&st, &method, &uri, &headers, &body).await?;
+    require(&st.config.allocator_npubs, &v.npub)?;
+    let b: ProjectionBody = parse_json(&body)?;
+    if b.owner_kind == "person" {
+        nostr::key::PublicKey::parse(&b.owner_ref).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "bad_request", "Invalid npub."))?;
+    }
+    let id = ledger::ensure_account(&st.pool, &b.owner_kind, &b.owner_ref, &[]).await?;
+    Ok(Json(ledger::projection(&st.pool, id).await?))
 }
 
 #[derive(Deserialize)]

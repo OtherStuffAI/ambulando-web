@@ -15,6 +15,10 @@ export interface CheckoutParams {
 
 export interface CheckoutSession {
   id: string;
+  mode?: string | null; // payment | subscription
+  subscription?: string | null;
+  customer?: string | null;
+  livemode?: boolean;
   currency?: string;
   metadata?: Record<string, string>;
   url?: string | null;
@@ -25,7 +29,29 @@ export interface CheckoutSession {
   amount_total?: number | null;
 }
 
+/** Hosted Checkout for a fixed USD product: a monthly subscription or a one-time payment. */
+export interface ProductCheckoutParams {
+  mode: "subscription" | "payment";
+  productName: string;
+  amountCents: number;
+  clientReferenceId: string;
+  metadata: Record<string, string>;
+  customerEmail?: string;
+  successUrl: string;
+  cancelUrl: string;
+  idempotencyKey: string;
+}
+
+export interface StripeSubscription { id: string; status: string; customer?: string | null; latest_invoice?: string | null; current_period_end?: number | null; metadata?: Record<string, string>; livemode?: boolean }
+export interface StripeInvoice {
+  id: string; status?: string | null; amount_paid?: number | null; currency?: string | null; subscription?: string | null; billing_reason?: string | null; livemode?: boolean;
+  lines?: { data?: { period?: { start: number; end: number } }[] };
+}
+
 export interface StripeClient {
+  createProductCheckout?(p: ProductCheckoutParams): Promise<CheckoutSession>;
+  retrieveSubscription?(id: string): Promise<StripeSubscription>;
+  retrieveInvoice?(id: string): Promise<StripeInvoice>;
   createCheckoutSession(p: CheckoutParams): Promise<CheckoutSession>;
   retrieveCheckoutSession(id: string): Promise<CheckoutSession>;
   /** Cheap authenticated call used to validate the secret key. */
@@ -79,6 +105,29 @@ export const realStripe: StripeFactory = (secretKey) => {
         p.idempotencyKey,
       ),
     retrieveCheckoutSession: (id) => call("GET", `/checkout/sessions/${encodeURIComponent(id)}`),
+    createProductCheckout: (p) =>
+      call(
+        "POST",
+        "/checkout/sessions",
+        form({
+          mode: p.mode,
+          "line_items[0][quantity]": 1,
+          "line_items[0][price_data][currency]": "usd",
+          "line_items[0][price_data][unit_amount]": p.amountCents,
+          "line_items[0][price_data][product_data][name]": p.productName,
+          ...(p.mode === "subscription" ? { "line_items[0][price_data][recurring][interval]": "month" } : {}),
+          client_reference_id: p.clientReferenceId,
+          customer_email: p.customerEmail,
+          success_url: p.successUrl,
+          cancel_url: p.cancelUrl,
+          expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
+          ...Object.fromEntries(Object.entries(p.metadata).map(([k, v]) => [`metadata[${k}]`, v])),
+          ...(p.mode === "subscription" ? Object.fromEntries(Object.entries(p.metadata).map(([k, v]) => [`subscription_data[metadata][${k}]`, v])) : {}),
+        }),
+        p.idempotencyKey,
+      ),
+    retrieveSubscription: (id) => call("GET", `/subscriptions/${encodeURIComponent(id)}`),
+    retrieveInvoice: (id) => call("GET", `/invoices/${encodeURIComponent(id)}`),
     checkKey: async () => {
       try {
         await call("GET", "/balance");
