@@ -145,11 +145,11 @@ keyPassword?.addEventListener("submit", async (e) => {
   await withBusy($("button[type=submit]", keyPassword), async () => {
     try {
       const d = formData(keyPassword);
-      if (d.password !== d.passwordConfirm) throw new Error("Passwords do not match");
-      if (String(d.password).length < 8) throw new Error("Password must be at least 8 characters");
+      if (d.newPassword !== d.newPasswordConfirm) throw new Error("Passwords do not match");
+      if (String(d.newPassword).length < 8) throw new Error("Password must be at least 8 characters");
       const me = (await api("/api/me")).user;
       const backup = await api("/api/me/backup");
-      await migrateCredentials(post, put, freshChallenge, me.username, d.password, keyFormSk!, backup.credential?.revision ?? 0);
+      await migrateCredentials(post, put, freshChallenge, me.username, d.newPassword, keyFormSk!, backup.credential?.revision ?? 0);
       keyFormSk?.fill(0); keyFormSk = null;
       location.href = "/account";
     } catch (err: any) { showError(keyPassword, err.message); }

@@ -24,8 +24,8 @@ test("saved-key sign-in moves a legacy account to OPAQUE without any password or
     await page.locator("#key-signin-form [name=nsec]").fill(nsec);
     await page.locator("#key-signin-form button[type=submit]").click();
     await page.locator("#key-password-form").waitFor({ state: "visible" });
-    await page.locator("#key-password-form [name=password]").fill("new device password");
-    await page.locator("#key-password-form [name=passwordConfirm]").fill("new device password");
+    await page.locator("#key-password-form [name=newPassword]").fill("new device password");
+    await page.locator("#key-password-form [name=newPasswordConfirm]").fill("new device password");
     await page.locator("#key-password-form button[type=submit]").click();
     await page.waitForURL(/\/account$/);
     expect(leaks).toEqual([]);
