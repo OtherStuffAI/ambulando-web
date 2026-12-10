@@ -213,6 +213,54 @@ export class Commerce {
     return { topupId: id, amountCents: num(row.amount_cents), state: row.state };
   }
 
+  /**
+   * Refunds and lost disputes remove the matching credit from the ledger (unspent first; a spent portion becomes debt).
+   * Implementation choice pending defined commercial refund rules: refunded money never leaves spendable credit behind.
+   */
+  private async allocationRefsForCharge(charge: { invoice?: string | null; payment_intent?: string | null }, s: StripeClient): Promise<string[]> {
+    const refs: string[] = [];
+    const invoices = charge.invoice ? [charge.invoice] : charge.payment_intent && s.invoicesForPaymentIntent ? await s.invoicesForPaymentIntent(charge.payment_intent) : [];
+    for (const inv of invoices) if (await this.db.get("payment_ops", `${inv}:ai`)) refs.push(`stripe:invoice:${inv}:ai`);
+    if (charge.payment_intent && s.checkoutSessionsForPaymentIntent) {
+      for (const cs of await s.checkoutSessionsForPaymentIntent(charge.payment_intent)) if (await this.db.get("payment_ops", `${cs.id}:ai`)) refs.push(`stripe:checkout:${cs.id}:ai`);
+    }
+    return refs;
+  }
+
+  private async reverseOnce(id: string, owner: Row, allocationRef: string, amountCents: number, evidence: Record<string, unknown>) {
+    return this.runOp(id, "ai_reversal", owner, allocationRef, evidence, () => this.ledger!.reverse({ source_ref: id, allocation_source_ref: allocationRef, amount_cents: amountCents }));
+  }
+
+  async processRefunds(chargeId: string, stripe: StripeClient | null): Promise<boolean> {
+    const { stripe: s, mode } = await this.ready(stripe);
+    if (!s.retrieveCharge) return true;
+    const ch = await s.retrieveCharge(chargeId);
+    if ((ch.livemode ?? false) !== (mode === "live") || ch.currency?.toLowerCase() !== "usd") return true;
+    const refs = await this.allocationRefsForCharge(ch, s);
+    if (refs.length !== 1) return true; // not ours, or ambiguous: nothing is reversed by guess
+    const op = (await this.db.get("payment_ops", refs[0].replace(/^stripe:(?:invoice|checkout):/, "")))!;
+    let ok = true;
+    for (const r of ch.refunds?.data ?? []) {
+      if (r.status !== "succeeded" || !(r.amount > 0)) continue;
+      const res = await this.reverseOnce(`stripe:refund:${r.id}`, op, refs[0], r.amount, { provider: "stripe", mode, object: r.id, charge: ch.id, amount: r.amount });
+      if (res.state === "failed") ok = false;
+    }
+    return ok;
+  }
+
+  async processDispute(disputeId: string, stripe: StripeClient | null): Promise<boolean> {
+    const { stripe: s, mode } = await this.ready(stripe);
+    if (!s.retrieveDispute || !s.retrieveCharge) return true;
+    const d = await s.retrieveDispute(disputeId);
+    if (d.status !== "lost" || !d.charge || (d.livemode ?? false) !== (mode === "live") || !(d.amount! > 0)) return true;
+    const ch = await s.retrieveCharge(d.charge);
+    const refs = await this.allocationRefsForCharge(ch, s);
+    if (refs.length !== 1) return true;
+    const op = (await this.db.get("payment_ops", refs[0].replace(/^stripe:(?:invoice|checkout):/, "")))!;
+    const res = await this.reverseOnce(`stripe:dispute:${d.id}`, op, refs[0], d.amount!, { provider: "stripe", mode, object: d.id, charge: ch.id, amount: d.amount });
+    return res.state !== "failed";
+  }
+
   /** Webhook entry: provider payloads only select which object to re-retrieve. Returns false when work remains retryable. */
   async handleEvent(ev: any, stripe: StripeClient | null): Promise<boolean> {
     const obj = ev.data?.object ?? {};
@@ -227,6 +275,8 @@ export class Commerce {
       }
     }
     if ((ev.type === "invoice.paid" || ev.type === "invoice.payment_succeeded") && typeof obj.id === "string") return this.processInvoice(obj.id, stripe);
+    if ((ev.type === "charge.refunded" || ev.type === "charge.refund.updated") && typeof (obj.object === "refund" ? obj.charge : obj.id) === "string") return this.processRefunds(obj.object === "refund" ? obj.charge : obj.id, stripe);
+    if (ev.type === "charge.dispute.closed" && typeof obj.id === "string") return this.processDispute(obj.id, stripe);
     if (ev.type === "customer.subscription.updated" || ev.type === "customer.subscription.deleted") {
       if (typeof obj.id === "string" && await this.db.get("subscriptions", obj.id)) {
         const { stripe: s } = await this.ready(stripe);

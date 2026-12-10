@@ -71,6 +71,7 @@ Attempt states: `created → checkout_open → paid_pending → credit_ready_wor
 - Each provider object has separately idempotent operations (`payment_ops`): `<invoice>:ai`, `<invoice>:workspace`, `<checkout_session>:ai`. A done operation never runs again; the ledger also deduplicates by `source_ref` (`stripe:invoice:<id>:ai`, `stripe:checkout:<id>:ai`).
 - A webhook event is marked processed only when no operation is left `failed`; otherwise it answers 500 so Stripe redelivers. `blocked` (a known external gap) does not hold the event.
 - Monthly credit goes to the subscriber's **personal** ledger account; payer grants decide which agents spend it.
+- **Refunds and lost disputes** (`charge.refunded`, `charge.refund.updated`, `charge.dispute.closed` with status `lost`): the charge/dispute is re-retrieved, mapped through its PaymentIntent to exactly one of our allocations (top-up Checkout Session or subscription invoice), and each succeeded refund (`stripe:refund:<id>`) or lost dispute (`stripe:dispute:<id>`) is reversed once for its amount; unspent credit is removed first and any spent portion becomes ledger debt. Unknown or ambiguous charges reverse nothing. This is an implementation choice pending defined commercial refund rules: refunded money never leaves spendable credit behind.
 
 ## 6. Workspace provisioning gap
 

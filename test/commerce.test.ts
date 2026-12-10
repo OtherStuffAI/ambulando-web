@@ -170,4 +170,46 @@ describe("Cloud subscription and managed AI credit", () => {
     expect(((await ok.json()) as any).ready.ai.state).toBe("done");
     expect((await native.post("/api/cloud/return/redeem", { attemptId, proof: keyProof(m.sk, token, "setup-return") })).status).toBe(401);
   });
+
+  test("refunds and lost disputes reverse exactly the matching allocation once; unknown charges reverse nothing", async () => {
+    const ledger = new FakeLedger();
+    const s = await setup({ aiLedger: ledger } as any);
+    await stripeConfigured(s);
+    const m = await member(s);
+    const { topupId } = (await (await m.c.post("/api/ai/topups", { amountCents: 5000 })).json()) as any;
+    const cs = [...s.stripe.sessions.values()].find((x) => x.client_reference_id === `topup:${topupId}`)!;
+    s.stripe.pay(cs.id);
+    await m.c.get(`/api/ai/topups/${topupId}`);
+    const ch = s.stripe.refund({ sessionId: cs.id }, [2000]);
+    for (let i = 0; i < 2; i++) expect((await webhook(s, { id: `evt_rf_${i}`, type: "charge.refunded", data: { object: { id: ch } } })).status).toBe(200);
+    expect([...ledger.reversals.values()]).toEqual([{ source_ref: `stripe:refund:re_${ch}_0`, allocation_source_ref: `stripe:checkout:${cs.id}:ai`, amount_cents: 2000 }]);
+    // A second partial refund on the same charge reverses only the new refund.
+    s.stripe.refund({ sessionId: cs.id }, [1000], ch);
+    await webhook(s, { id: "evt_rf_2", type: "charge.refunded", data: { object: { id: ch } } });
+    expect([...ledger.reversals.values()].map((r) => r.amount_cents)).toEqual([2000, 1000]);
+
+    // Subscription invoice: lost dispute reverses the monthly allocation.
+    const { attemptId } = (await (await m.c.post("/api/cloud/setup", {})).json()) as any;
+    const scs = [...s.stripe.sessions.values()].find((x) => x.client_reference_id === `setup:${attemptId}`)!;
+    const { invId } = s.stripe.paySubscription(scs.id);
+    await m.c.get(`/api/cloud/setup/${attemptId}`);
+    const ich = s.stripe.refund({ invoiceId: invId }, []);
+    s.stripe.disputes.set("dp_1", { id: "dp_1", charge: ich, amount: 5000, currency: "usd", status: "won", livemode: false });
+    await webhook(s, { id: "evt_dp_won", type: "charge.dispute.closed", data: { object: { id: "dp_1" } } });
+    expect(ledger.reversals.has("stripe:dispute:dp_1")).toBe(false);
+    s.stripe.disputes.get("dp_1").status = "lost";
+    await webhook(s, { id: "evt_dp_lost", type: "charge.dispute.closed", data: { object: { id: "dp_1" } } });
+    expect(ledger.reversals.get("stripe:dispute:dp_1")).toEqual({ source_ref: "stripe:dispute:dp_1", allocation_source_ref: `stripe:invoice:${invId}:ai`, amount_cents: 5000 });
+
+    // A charge that maps to none of our allocations reverses nothing.
+    s.stripe.charges.set("ch_other", { id: "ch_other", payment_intent: "pi_other", currency: "usd", livemode: false, refunds: { data: [{ id: "re_x", amount: 100, status: "succeeded" }] } });
+    expect((await webhook(s, { id: "evt_other", type: "charge.refunded", data: { object: { id: "ch_other" } } })).status).toBe(200);
+    expect(ledger.reversals.has("stripe:refund:re_x")).toBe(false);
+    // Ledger outage leaves the event retryable; redelivery completes it once.
+    const ch2 = s.stripe.refund({ sessionId: cs.id }, [500], ch);
+    ledger.failNext = 1;
+    expect((await webhook(s, { id: "evt_rf_out", type: "charge.refunded", data: { object: { id: ch2 } } })).status).toBe(500);
+    expect((await webhook(s, { id: "evt_rf_out", type: "charge.refunded", data: { object: { id: ch2 } } })).status).toBe(200);
+    expect([...ledger.reversals.values()].map((r) => r.amount_cents)).toEqual([2000, 1000, 5000, 500]);
+  });
 });

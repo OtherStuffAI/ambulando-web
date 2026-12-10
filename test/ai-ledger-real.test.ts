@@ -53,6 +53,16 @@ describe.skipIf(!base || !appNsec)("website commerce against the real AI ledger"
     expect(after.projection.admission.state).toBe("ok");
     expect(after.projection.owner.npub).toBe(npub);
 
+    // A refunded top-up is reversed once in the real ledger (unspent credit removed); redelivery changes nothing.
+    const ch = s.stripe.refund({ sessionId: tcs.id }, [2500]);
+    for (let i = 0; i < 2; i++) {
+      const raw = JSON.stringify({ id: `evt_refund_${i}`, type: "charge.refunded", data: { object: { id: ch } } });
+      expect((await s.anon().req("POST", "/api/stripe/webhook", raw, { "content-type": "application/json", "stripe-signature": signStripePayload(raw, "whsec_testsecret1") })).status).toBe(200);
+    }
+    const refunded: any = await (await c.get("/api/ai/account")).json();
+    expect(refunded.projection.purchased.display).toBe("USD 0.00");
+    expect(refunded.projection.available.display).toBe("USD 50.00");
+
     // Directly replaying an allocation with different terms is refused by the real ledger.
     const acct = await ledger.ensureAccount(npub);
     await expect(ledger.allocate({ source_ref: `stripe:checkout:${tcs.id}:ai`, account_id: acct.account_id, kind: "purchased", amount_cents: 5000, evidence: { mode: "test" } })).rejects.toThrow();

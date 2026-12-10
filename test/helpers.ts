@@ -11,6 +11,8 @@ export class MockStripe {
   sessions = new Map<string, CheckoutSession & { params: any }>();
   subscriptions = new Map<string, StripeSubscription>();
   invoices = new Map<string, StripeInvoice>();
+  charges = new Map<string, any>();
+  disputes = new Map<string, any>();
   retrieved: string[] = [];
   keyOk = true;
   created = 0;
@@ -44,6 +46,10 @@ export class MockStripe {
         return s;
       },
       retrieveSubscription: async (id) => { const s = this.subscriptions.get(id); if (!s) throw new Error("No such subscription"); return s; },
+      retrieveCharge: async (id) => { const c = this.charges.get(id); if (!c) throw new Error("No such charge"); return c; },
+      retrieveDispute: async (id) => { const d = this.disputes.get(id); if (!d) throw new Error("No such dispute"); return d; },
+      checkoutSessionsForPaymentIntent: async (pi) => [...this.sessions.values()].filter((x) => x.payment_intent === pi),
+      invoicesForPaymentIntent: async (pi) => [...this.invoices.values()].filter((i: any) => i.payment_intent === pi).map((i) => i.id),
       retrieveInvoice: async (id) => { const i = this.invoices.get(id); if (!i) throw new Error("No such invoice"); this.retrieved.push(id); return i; },
       checkKey: async () => (this.keyOk ? { ok: true } : { ok: false, error: "Invalid API Key provided" }),
     };
@@ -61,6 +67,16 @@ export class MockStripe {
     this.invoices.set(invId, { id: invId, status: "paid", amount_paid: amount, currency: "usd", subscription: subId, billing_reason: "subscription_create", livemode: false, lines: { data: [{ period }] } });
     s.status = "complete"; s.payment_status = "paid"; s.subscription = subId; s.customer = `cus_${csId}`;
     return { subId, invId };
+  }
+  /** A charge with refunds for a paid top-up session (via its PaymentIntent) or a paid invoice. */
+  refund(target: { sessionId?: string; invoiceId?: string }, refunds: number[], chargeId = `ch_${Math.random().toString(36).slice(2)}`) {
+    let pi: string;
+    if (target.sessionId) pi = this.sessions.get(target.sessionId)!.payment_intent!;
+    else { pi = `pi_${target.invoiceId}`; (this.invoices.get(target.invoiceId!) as any).payment_intent = pi; }
+    const prior = this.charges.get(chargeId)?.refunds?.data ?? [];
+    const data = [...prior, ...refunds.map((amount, i) => ({ id: `re_${chargeId}_${prior.length + i}`, amount, status: "succeeded", currency: "usd" }))];
+    this.charges.set(chargeId, { id: chargeId, payment_intent: pi, currency: "usd", livemode: false, amount_refunded: data.reduce((n, r) => n + r.amount, 0), refunds: { data } });
+    return chargeId;
   }
   renew(subId: string, n: number, amount = 5000) {
     const start = Math.floor(Date.now() / 1000) + (n - 1) * 30 * 86400;
@@ -148,6 +164,7 @@ export class FakeLedger {
       purchased: amt(purchased), adopted: amt(0), held: { ...amt(0), open_calls: 0 }, pending_reconcile: { count: 0 }, debt: amt(0),
       admission: { state: total >= 21 ? "ok" : "insufficient_credit", minimum: amt(21) }, topup_options_usd_cents: [2500, 5000], as_of: new Date().toISOString() };
   }
-  async reverse() { return {}; }
+  reversals = new Map<string, any>();
+  async reverse(r: any) { this.maybeFail("reverse"); if (!this.reversals.has(r.source_ref)) this.reversals.set(r.source_ref, r); return { source_ref: r.source_ref, replayed: false }; }
 }
 

@@ -48,7 +48,19 @@ export interface StripeInvoice {
   lines?: { data?: { period?: { start: number; end: number } }[] };
 }
 
+export interface StripeCharge {
+  id: string; payment_intent?: string | null; invoice?: string | null; amount?: number; amount_refunded?: number; currency?: string; livemode?: boolean;
+  refunds?: { data?: { id: string; amount: number; status?: string; currency?: string }[] };
+}
+export interface StripeDispute { id: string; charge?: string | null; amount?: number; currency?: string; status?: string; livemode?: boolean }
+
 export interface StripeClient {
+  retrieveCharge?(id: string): Promise<StripeCharge>;
+  retrieveDispute?(id: string): Promise<StripeDispute>;
+  /** Checkout Sessions created for one PaymentIntent (provider lookup; used to map refunds to top-ups). */
+  checkoutSessionsForPaymentIntent?(paymentIntent: string): Promise<CheckoutSession[]>;
+  /** Invoices paid by one PaymentIntent (newer API versions no longer put `invoice` on charges). */
+  invoicesForPaymentIntent?(paymentIntent: string): Promise<string[]>;
   createProductCheckout?(p: ProductCheckoutParams): Promise<CheckoutSession>;
   retrieveSubscription?(id: string): Promise<StripeSubscription>;
   retrieveInvoice?(id: string): Promise<StripeInvoice>;
@@ -127,6 +139,10 @@ export const realStripe: StripeFactory = (secretKey) => {
         p.idempotencyKey,
       ),
     retrieveSubscription: (id) => call("GET", `/subscriptions/${encodeURIComponent(id)}`),
+    retrieveCharge: (id) => call("GET", `/charges/${encodeURIComponent(id)}?expand[]=refunds`),
+    retrieveDispute: (id) => call("GET", `/disputes/${encodeURIComponent(id)}`),
+    checkoutSessionsForPaymentIntent: async (pi) => (await call("GET", `/checkout/sessions?payment_intent=${encodeURIComponent(pi)}&limit=10`)).data ?? [],
+    invoicesForPaymentIntent: async (pi) => ((await call("GET", `/invoice_payments?payment[type]=payment_intent&payment[payment_intent]=${encodeURIComponent(pi)}&limit=10`).catch(() => ({ data: [] }))).data ?? []).map((p: any) => (typeof p.invoice === "string" ? p.invoice : p.invoice?.id)).filter(Boolean),
     retrieveInvoice: (id) => call("GET", `/invoices/${encodeURIComponent(id)}`),
     checkKey: async () => {
       try {
