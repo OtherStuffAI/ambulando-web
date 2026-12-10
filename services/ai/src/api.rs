@@ -378,7 +378,10 @@ async fn infer(State(st): State<Shared>, method: Method, uri: Uri, headers: Head
     let status = res.status;
     // Tinfoil: "Failed or rejected requests are not billed" (tinfoil.sh/pricing). A client-error status with no EHBP response
     // nonce was produced before the enclave opened the request (EHBP §5.3); without usage it is released, not held.
-    let rejected_before_enclave = relay::UNBILLED_REJECTIONS.contains(&status.as_u16()) && !res.headers.contains_key("ehbp-response-nonce");
+    // Authentication/authorization refusals (our upstream key or account was refused) cannot be billed even when the
+    // enclave-hosted router sealed the error; other client errors qualify only when no enclave nonce is present.
+    let rejected_before_enclave = relay::UNBILLED_AUTH_REJECTIONS.contains(&status.as_u16())
+        || (relay::UNBILLED_REJECTIONS.contains(&status.as_u16()) && !res.headers.contains_key("ehbp-response-nonce"));
     let header_usage = res.headers.get(relay::USAGE_HEADER).and_then(|v| v.to_str().ok()).map(String::from);
     let mut out_headers = HeaderMap::new();
     relay::copy_response_headers(&res.headers, &mut out_headers);

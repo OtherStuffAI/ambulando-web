@@ -25,6 +25,7 @@ enum Mode {
     HeaderUsage,
     Reject401,
     Reject401WithNonce,
+    Reject400WithNonce,
 }
 
 #[derive(Default)]
@@ -54,13 +55,13 @@ async fn fake_upstream(mode: Mode, seen: Arc<Seen>) -> u16 {
                         let body = req.into_body().collect().await.unwrap().to_bytes();
                         *seen.last_body.lock().unwrap() = body.to_vec();
                         let usage = "prompt=100,completion=20,total=120,model=test-model,cost_usd=0.00004";
-                        if matches!(mode, Mode::Reject401 | Mode::Reject401WithNonce) {
+                        if matches!(mode, Mode::Reject401 | Mode::Reject401WithNonce | Mode::Reject400WithNonce) {
                             let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(1);
                             let _ = tx.send(Ok(Frame::data(Bytes::from_static(b"{\"error\":{\"code\":\"invalid_api_key\"}}")))).await;
                             drop(tx);
                             let mut res = http::Response::new(StreamBody::new(tokio_stream::wrappers::ReceiverStream::new(rx)));
-                            *res.status_mut() = http::StatusCode::UNAUTHORIZED;
-                            if mode == Mode::Reject401WithNonce {
+                            *res.status_mut() = if mode == Mode::Reject400WithNonce { http::StatusCode::BAD_REQUEST } else { http::StatusCode::UNAUTHORIZED };
+                            if matches!(mode, Mode::Reject401WithNonce | Mode::Reject400WithNonce) {
                                 res.headers_mut().insert("ehbp-response-nonce", "ab".repeat(32).parse().unwrap());
                             }
                             return Ok::<_, Infallible>(res);
@@ -407,7 +408,7 @@ async fn another_agent_replaying_a_known_call_id_gets_no_receipt() {
 }
 
 #[tokio::test]
-async fn pre_enclave_rejection_is_released_but_enclave_rejection_stays_pending() {
+async fn unbilled_rejections_release_and_other_enclave_rejections_stay_pending() {
     let e = env(Mode::Reject401, true, None).await;
     let call = Uuid::new_v4();
     let res = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
@@ -417,7 +418,13 @@ async fn pre_enclave_rejection_is_released_but_enclave_rejection_stays_pending()
     assert_eq!(r["reason"], "upstream_rejected_unbilled_401");
     assert_eq!(ledger::projection(&e.pool, e.payer.account).await.unwrap()["held"]["open_calls"], 0);
 
+    // Observed live: Tinfoil's enclave-hosted router seals its 401 invalid_api_key with a response nonce.
     let e = env(Mode::Reject401WithNonce, true, None).await;
+    let call = Uuid::new_v4();
+    e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(e.wait_state(call, "released").await["reason"], "upstream_rejected_unbilled_401");
+
+    let e = env(Mode::Reject400WithNonce, true, None).await;
     let call = Uuid::new_v4();
     e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap().bytes().await.unwrap();
     let r = e.wait_state(call, "pending_reconcile").await;

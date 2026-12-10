@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 pub const USAGE_HEADER: &str = "x-tinfoil-usage-metrics";
 /// Client-error statuses that Tinfoil documents as unbilled when returned before the enclave opened the request.
 pub const UNBILLED_REJECTIONS: [u16; 9] = [400, 401, 402, 403, 404, 405, 413, 415, 422];
+/// Refusals of the relay's own upstream credential/account: never billable, with or without an enclave nonce.
+pub const UNBILLED_AUTH_REJECTIONS: [u16; 3] = [401, 402, 403];
 pub const ROUTER_HOST_HEADER: &str = "tinfoil-router-host";
 
 /// Decides which upstream origins may receive the Tinfoil key.
