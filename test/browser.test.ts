@@ -6,7 +6,13 @@ import { chromium, type Browser, type Page } from "@playwright/test";
 import { setup, stripeKeys, Client, newNstack } from "./helpers.ts";
 import { generateSecretKey, getPublicKey, finalizeEvent, verifyEvent } from "nostr-tools/pure";
 import { decode, npubEncode, nsecEncode } from "nostr-tools/nip19";
-import { decryptNsec, encryptNsec } from "../src/shared/backup.ts";
+import { encryptNsec } from "../src/shared/backup.ts";
+import { decryptBackup } from "../src/shared/credentials.ts";
+
+/** Decrypt the account backup locally in either format (new accounts: NIP-49; legacy: PBKDF2). */
+async function restoreKey(backup: any, password: string) {
+  return { type: "nsec" as const, data: await decryptBackup(backup, password, backup.npub) };
+}
 import { decryptAgentNsec, localSigner } from "../src/shared/nostr-profile.ts";
 
 let browser: Browser;
@@ -84,7 +90,7 @@ async function accountData(page: Page, path: string) {
 async function assertAgentRecovery(page: Page) {
   const { backup } = await accountData(page, "/api/me/backup");
   const { chiefOfStaff } = await accountData(page, "/api/account/chief-of-staff");
-  const key = decode(await decryptNsec(backup, "correct horse"));
+  const key = await restoreKey(backup, "correct horse");
   if (key.type !== "nsec") throw new Error("Invalid backup");
   try {
     const agent = decode(await decryptAgentNsec(localSigner(key.data), chiefOfStaff.encrypted_agent_nsec));
@@ -204,7 +210,7 @@ test("explicit extension login supports matching identity and rejects changed or
   await fixture(async (page, origin, events) => {
     await signup(page, origin);
     const { backup } = await accountData(page, "/api/me/backup");
-    const restored = decode(await decryptNsec(backup, "correct horse"));
+    const restored = await restoreKey(backup, "correct horse");
     if (restored.type !== "nsec") throw new Error("Invalid test backup");
     const sk = restored.data;
     await page.locator("[data-logout]").click();
@@ -567,7 +573,7 @@ test.skipIf(!realBundleFixture)("real course purchase: owner prepare, issuer bin
     await page.waitForFunction(() => document.querySelector('[data-summary]')?.textContent?.includes("USD 26"));
     await page.waitForFunction(() => document.querySelector('[data-entries]')?.textContent?.includes("Verified paid product service-credit allowance"));
     const { backup } = await accountData(page, "/api/me/backup");
-    const restored = decode(await decryptNsec(backup, "correct horse"));
+    const restored = await restoreKey(backup, "correct horse");
     if (restored.type !== "nsec") throw new Error("Invalid fixture backup");
     try {
       const ownerRequest = (path: string) => creditRequest(base.origin, path, localSigner(restored.data));

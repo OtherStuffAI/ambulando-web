@@ -18,6 +18,14 @@ export interface NstackSettings {
 
 export interface Config {
   courseCreditEnabled: boolean;
+  /** Retired by default: new accounts register with OPAQUE and never send a password. Legacy suites may enable it. */
+  legacyPasswordSignup: boolean;
+  /** Existing password-hash accounts that have not migrated. Pending decision; default keeps current behaviour. */
+  legacyPasswordLogin: boolean;
+  /** Ambulando AI service (Rust ledger) origin for allocations; unset disables managed-AI commerce. */
+  aiServiceUrl?: string;
+  /** Live Stripe charges for subscriptions/top-ups require explicit activation; test mode works without it. */
+  commerceLiveEnabled: boolean;
   courseCreditOffers: CourseCreditOffer[];
   /** NStack namespace this site stores everything in. */
   nstack?: NstackSettings;
@@ -55,6 +63,10 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
   } : undefined);
   return {
     courseCreditEnabled: overrides.courseCreditEnabled ?? env.COURSE_CREDIT_ENABLED === "true",
+    legacyPasswordSignup: overrides.legacyPasswordSignup ?? env.LEGACY_PASSWORD_SIGNUP === "true",
+    legacyPasswordLogin: overrides.legacyPasswordLogin ?? env.LEGACY_PASSWORD_LOGIN !== "false",
+    aiServiceUrl: overrides.aiServiceUrl ?? (env.AI_SERVICE_URL || undefined),
+    commerceLiveEnabled: overrides.commerceLiveEnabled ?? env.COMMERCE_LIVE_ENABLED === "true",
     courseCreditOffers: validateCreditOffers(overrides.courseCreditOffers ?? JSON.parse(env.COURSE_CREDIT_OFFERS ?? "[]")),
     nstack,
     adminNpubs,

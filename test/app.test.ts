@@ -335,7 +335,7 @@ describe("payments", () => {
     const c = await withCohort(s);
     const orig = s.stripe.factory;
     const failing = (k: string) => ({ ...orig(k), createCheckoutSession: async () => { throw new Error("boom"); } });
-    const app2 = await createApp({ nstack: s.nstack.nstack, config: { adminNpubs: [], secretKey: "test-secret" }, stripeFactory: failing });
+    const app2 = await createApp({ nstack: s.nstack.nstack, config: { adminNpubs: [], secretKey: "test-secret", legacyPasswordSignup: true }, stripeFactory: failing });
     const r = await new Client(app2).post(`/api/courses/${c.slug}/enrol`, (await signupBody()).body);
     expect(r.status).toBe(502);
     expect(((await r.json()) as any).code).toBe("stripe_error");

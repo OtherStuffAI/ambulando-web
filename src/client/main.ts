@@ -5,7 +5,7 @@ import { generateSecretKey, getPublicKey } from "applesauce-core/helpers/keys";
 import { npubEncode, nsecEncode } from "applesauce-core/helpers/pointers";
 import { ExtensionSigner } from "applesauce-signers";
 import { decode } from "nostr-tools/nip19";
-import { decryptNsec, encryptNsec } from "../shared/backup.ts";
+import { decryptBackup, keyProof, migrateCredentials, nip49Backup, opaqueLogin, opaqueRegister } from "../shared/credentials.ts";
 import {
   DEFAULT_RELAYS, SELF_SCHEME, encryptAgentNsec, decryptAgentNsec, extensionSigner, fetchProfile, generateAgentIdentity, localSigner, parseRelays,
   poolRelayIO, profileDisplayName, profilePicture, publishAgentProfile, publishProfileUpdate, type UserSigner,
@@ -35,6 +35,10 @@ function showError(form: ParentNode, msg: string | null, sel = ".form-error") {
   el.hidden = !msg;
 }
 const formData = (f: HTMLFormElement) => Object.fromEntries(new FormData(f).entries()) as Record<string, string>;
+
+const post = (path: string, body: unknown) => api(path, { method: "POST", body });
+const put = (path: string, body: unknown) => api(path, { method: "PUT", body });
+const freshChallenge = async () => (await api("/api/auth/challenge")).challenge as string;
 
 async function withBusy(btn: HTMLButtonElement | null, fn: () => Promise<void>) {
   if (btn) btn.disabled = true;
@@ -82,6 +86,7 @@ document.addEventListener("click", (e) => {
 });
 
 // ---------- Login ----------
+// The password stays in the page: OPAQUE proves it, and the NIP-49 backup is decrypted locally.
 const loginForm = $<HTMLFormElement>("#login-form");
 loginForm?.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -89,14 +94,22 @@ loginForm?.addEventListener("submit", async (e) => {
   await withBusy($("button[type=submit]", loginForm), async () => {
     try {
       const d = formData(loginForm);
-      const r = await api("/api/auth/login", { method: "POST", body: { identifier: d.identifier, password: d.password } });
-      // Restore: decrypt the backed-up nsec locally to confirm it matches the account npub.
+      const identifier = String(d.identifier ?? "").trim().toLowerCase();
+      let r: any;
+      try { r = await opaqueLogin(post, identifier, d.password); }
+      catch (err: any) {
+        if (!err.legacyFallback) throw err;
+        // Unmigrated account (pending retirement): legacy sign-in, then migrate immediately so it is the last time.
+        r = await api("/api/auth/login", { method: "POST", body: { identifier, password: d.password } });
+        const sk = await decryptBackup(r.backup, d.password, r.user.npub);
+        try { await migrateCredentials(post, put, freshChallenge, identifier, d.password, sk); }
+        catch { /* the account page offers migration again */ }
+        finally { sk.fill(0); }
+      }
       if (r.backup) {
         try {
-          const restored = decode(await decryptNsec(r.backup, d.password));
-          if (restored.type === "nsec") {
-            try { await linkAccountKey(restored.data, r.user.npub); } finally { restored.data.fill(0); }
-          }
+          const sk = await decryptBackup(r.backup, d.password, r.user.npub);
+          try { await linkAccountKey(sk, r.user.npub); } finally { sk.fill(0); }
         } catch { /* explicit connect/unlock remains available on account page */ }
       }
       location.href = "/account";
@@ -123,19 +136,21 @@ enrolForm?.addEventListener("submit", async (e) => {
       const slug = enrolForm.dataset.slug!;
       let newKey: Uint8Array | undefined;
       let body: Record<string, unknown>;
-      if (enrolForm.dataset.mode === "member") body = { agentName: d.agentName };
-      else {
+      if (enrolForm.dataset.mode !== "member") {
+        // Create the password-local account first; the password never leaves this page.
         if (d.password !== d.passwordConfirm) throw new Error("Passwords do not match");
+        if (String(d.password ?? "").length < 8) throw new Error("Password must be at least 8 characters");
         const sk = generateSecretKey();
         newKey = sk;
-        const npub = npubEncode(getPublicKey(sk));
-        const backup = await encryptNsec(npub, nsecEncode(sk), d.password);
-        body = { displayName: d.displayName, identifier: d.identifier, password: d.password, passwordConfirm: d.passwordConfirm, agentName: d.agentName, backup };
+        const identifier = String(d.identifier ?? "").trim().toLowerCase();
+        const reg = await opaqueRegister(post, identifier, d.password);
+        await post("/api/auth/signup", { displayName: d.displayName, identifier, agentName: d.agentName, ...reg, backup: nip49Backup(sk, d.password), proof: keyProof(sk, await freshChallenge(), "signup") });
+        accountCreated = true;
       }
+      body = { agentName: d.agentName };
       let r: any;
       try {
         r = await api(`/api/courses/${slug}/enrol`, { method: "POST", body });
-        accountCreated = enrolForm.dataset.mode === "new" && !!r.user;
         if (newKey) await linkAccountKey(newKey, r.user.npub).catch(() => {});
         if (r.status === "credit_prepare") {
           const signer = newKey ? localSigner(newKey) : await getSigner(r.user.npub, d.creditPassword);
@@ -189,19 +204,25 @@ window.addEventListener("pagehide", () => { unlockedSk?.fill(0); unlockedSk = nu
 let backupBundle: any = null;
 // Fetch independently of enrolments; signing waits for this request, including
 // when setup is opened before the account's other requests finish.
-const backupReady = signerRoot ? api("/api/me/backup").then(({ backup }) => { backupBundle = backup; }) : Promise.resolve();
+let credentialScheme = "none";
+const backupReady = signerRoot ? api("/api/me/backup").then(({ backup, credential }) => { backupBundle = backup; credentialScheme = credential?.scheme ?? "none"; }) : Promise.resolve();
 // Keep an early rejection handled until a signing action can show it to the user.
 void backupReady.catch(() => {});
 
 async function unlockAccountKey(npub: string, password: string) {
   await backupReady;
   if (!backupBundle) throw new Error("No encrypted key backup is available for this account.");
-  const d = decode(await decryptNsec(backupBundle, password));
-  if (d.type !== "nsec") throw new Error("Backup does not contain a valid key");
-  const sk = d.data as Uint8Array;
-  if (getPublicKey(sk) !== hexOf(npub)) {
-    sk.fill(0);
-    throw new Error("The backed-up key does not match your signed-in account.");
+  const sk = await decryptBackup(backupBundle, password, npub);
+  if (credentialScheme === "legacy_password") {
+    // A legitimate local unlock of a legacy backup moves the account to OPAQUE + NIP-49; the password stays here.
+    try {
+      const me = (await api("/api/me")).user;
+      if (me?.username) {
+        await migrateCredentials(post, put, freshChallenge, me.username, password, sk);
+        const fresh = await api("/api/me/backup");
+        backupBundle = fresh.backup; credentialScheme = fresh.credential?.scheme ?? credentialScheme;
+      }
+    } catch { /* retried on the next unlock */ }
   }
   unlockedSk?.fill(0);
   unlockedSk = sk;

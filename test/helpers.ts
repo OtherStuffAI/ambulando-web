@@ -69,12 +69,13 @@ export function newNstack(owner = npubEncode(getPublicKey(generateSecretKey())),
   return { fake, nstack, owner, appSk };
 }
 
-export async function setup(opts: { stripeFactory?: (k: string) => StripeClient; shared?: ReturnType<typeof newNstack> } = {}) {
+export async function setup(opts: { stripeFactory?: (k: string) => StripeClient; shared?: ReturnType<typeof newNstack>; config?: Record<string, unknown> } = {}) {
   const adminSk = generateSecretKey();
   const adminNpub = npubEncode(getPublicKey(adminSk));
   const stripe = new MockStripe();
   const ns = opts.shared ?? newNstack();
-  const app = await createApp({ nstack: ns.nstack, config: { adminNpubs: [adminNpub], secretKey: "test-secret" }, stripeFactory: opts.stripeFactory ?? stripe.factory });
+  // Legacy password signup stays enabled here only so the compatibility suites keep covering existing accounts.
+  const app = await createApp({ nstack: ns.nstack, config: { adminNpubs: [adminNpub], secretKey: "test-secret", legacyPasswordSignup: true, ...opts.config }, stripeFactory: opts.stripeFactory ?? stripe.factory });
   const admin = new Client(app);
   await admin.nostrLogin(adminSk);
   return { app, stripe, admin, adminSk, adminNpub, fake: ns.fake, nstack: ns, anon: () => new Client(app) };

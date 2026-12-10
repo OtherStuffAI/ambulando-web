@@ -113,7 +113,7 @@ describe("SQLite -> NStack import", () => {
     // live session cookie from before the move still works (hash of the raw token is the key)
     const token = "legacy-token";
     await t.nstack.insert("sessions", createHash("sha256").update(token).digest("hex"), { user_id: "5", method: "password", expires_at: String(Date.now() + 100000), created_at: String(Date.now()) });
-    const app = await createApp({ nstack: t.nstack, config: { adminNpubs: [], secretKey: "new-key" }, stripeFactory: (k) => ({ createCheckoutSession: async () => { throw new Error("n/a"); }, retrieveCheckoutSession: async () => { throw new Error(k); }, checkKey: async () => ({ ok: true }) }) });
+    const app = await createApp({ nstack: t.nstack, config: { adminNpubs: [], secretKey: "new-key", legacyPasswordSignup: true }, stripeFactory: (k) => ({ createCheckoutSession: async () => { throw new Error("n/a"); }, retrieveCheckoutSession: async () => { throw new Error(k); }, checkKey: async () => ({ ok: true }) }) });
     const c = new Client(app);
     c.cookie = `amb_session=${token}`;
     const me = (await (await c.get("/api/me")).json()) as any;

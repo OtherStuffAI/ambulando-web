@@ -133,7 +133,85 @@ CREATE TABLE course_credit_enrolments (
 CREATE UNIQUE INDEX course_credit_order_uq ON course_credit_enrolments (order_id);
 `;
 
-export const MIGRATIONS = [{ version: "0001_initial", sql: V1 }, { version: "0002_course_credit_bindings", sql: V2 }].map((m) => ({ ...m, checksum: `sha256:${sha256Hex(m.sql)}` }));
+// Password-local credentials (OPAQUE record + NIP-49 backup), managed-AI commerce and setup attempts.
+// Additive tables only: legacy users, password hashes and backups stay untouched until a verified migration.
+const V3 = `
+CREATE TABLE credentials (
+  id text PRIMARY KEY,
+  opaque_record text NOT NULL,
+  ksf text NOT NULL,
+  backup_scheme text NOT NULL,
+  ncryptsec text NOT NULL,
+  revision bigint NOT NULL,
+  origin text NOT NULL,
+  created_at bigint NOT NULL,
+  updated_at bigint NOT NULL
+);
+CREATE TABLE setup_attempts (
+  id text PRIMARY KEY,
+  user_id text NOT NULL,
+  npub text NOT NULL,
+  kind text NOT NULL,
+  state text NOT NULL,
+  checkout_key text NOT NULL,
+  checkout_session_id text,
+  subscription_id text,
+  customer_id text,
+  workspace_state text NOT NULL DEFAULT 'pending',
+  workspace_ref text,
+  ai_state text NOT NULL DEFAULT 'pending',
+  return_hash text,
+  return_expires_at bigint NOT NULL DEFAULT 0,
+  last_error text,
+  created_at bigint NOT NULL,
+  updated_at bigint NOT NULL
+);
+CREATE INDEX setup_attempts_user_idx ON setup_attempts (user_id);
+CREATE INDEX setup_attempts_session_idx ON setup_attempts (checkout_session_id);
+CREATE TABLE subscriptions (
+  id text PRIMARY KEY,
+  user_id text NOT NULL,
+  npub text NOT NULL,
+  attempt_id text NOT NULL,
+  customer_id text,
+  status text NOT NULL,
+  current_period_end bigint NOT NULL DEFAULT 0,
+  created_at bigint NOT NULL,
+  updated_at bigint NOT NULL
+);
+CREATE INDEX subscriptions_user_idx ON subscriptions (user_id);
+CREATE TABLE topups (
+  id text PRIMARY KEY,
+  user_id text NOT NULL,
+  npub text NOT NULL,
+  amount_cents bigint NOT NULL,
+  checkout_key text NOT NULL,
+  checkout_session_id text,
+  state text NOT NULL,
+  created_at bigint NOT NULL,
+  updated_at bigint NOT NULL
+);
+CREATE INDEX topups_user_idx ON topups (user_id);
+CREATE INDEX topups_session_idx ON topups (checkout_session_id);
+CREATE TABLE payment_ops (
+  id text PRIMARY KEY,
+  kind text NOT NULL,
+  user_id text NOT NULL,
+  npub text NOT NULL,
+  source_ref text NOT NULL,
+  state text NOT NULL,
+  attempts bigint NOT NULL DEFAULT 0,
+  params_json text NOT NULL,
+  result_json text,
+  last_error text,
+  created_at bigint NOT NULL,
+  updated_at bigint NOT NULL
+);
+CREATE INDEX payment_ops_user_idx ON payment_ops (user_id);
+CREATE INDEX payment_ops_state_idx ON payment_ops (state);
+`;
+
+export const MIGRATIONS = [{ version: "0001_initial", sql: V1 }, { version: "0002_course_credit_bindings", sql: V2 }, { version: "0003_local_agent_accounts", sql: V3 }].map((m) => ({ ...m, checksum: `sha256:${sha256Hex(m.sql)}` }));
 
 /** Idempotent: NStack records checksums per version and refuses a changed version. */
 export async function ensureSchema(db: NstackDb) {

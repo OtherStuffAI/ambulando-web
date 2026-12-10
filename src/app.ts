@@ -13,6 +13,7 @@ import type { BackupBundle } from "./shared/backup.ts";
 import { renderPage } from "./views.ts";
 import { clientBundle, APP_CSS } from "./assets.ts";
 import { WEBSITE_BUILD } from "./version.ts";
+import { Credentials, CredentialError } from "./credentials.ts";
 
 export const AUTH_KIND = 22242;
 const SESSION_TTL_MS = 14 * 24 * 3600_000;
@@ -60,6 +61,7 @@ export async function createApp(opts: AppOptions = {}) {
   await store.seedIfEmpty(SEED_COHORT);
   const courseCredits = new CourseCredits(nstack, config);
   const box = await SecretBox.create({ secretKey: config.secretKey });
+  const credentials = await Credentials.create(nstack, box);
   const stripeFactory = opts.stripeFactory ?? realStripe;
   const loginAttempts = new Map<string, { n: number; reset: number }>();
 
@@ -128,6 +130,16 @@ export async function createApp(opts: AppOptions = {}) {
 
   function userView(u: User, isAdmin = false) {
     return { id: u.id, npub: u.npub, username: u.username, email: u.email, displayName: u.display_name, avatarUrl: u.avatar_url, agentName: u.agent_name, agentNpub: u.agent_npub, agentAvatar: u.agent_avatar, agentRole: u.agent_role, hasAgentKey: !!u.encrypted_agent_nsec, hasPassword: !!u.password_hash, hasBackup: !!u.backup_json, isAdmin };
+  }
+  async function userViewFull(u: User, isAdmin = false) {
+    const cred = await credentials.get(u.id);
+    return { ...userView(u, isAdmin), credentialScheme: cred ? "opaque" : u.password_hash ? "legacy_password" : "none", hasBackup: !!cred || !!u.backup_json };
+  }
+  /** Authenticated backup projection: OPAQUE accounts get their NIP-49 backup, legacy accounts their legacy bundle. */
+  async function backupView(u: User) {
+    const cred = await credentials.get(u.id);
+    if (cred) return { backup: { version: 2, scheme: "nip49", npub: u.npub, ncryptsec: cred.ncryptsec }, credential: { scheme: "opaque", revision: cred.revision, ksf: cred.ksf } };
+    return { backup: u.backup_json ? JSON.parse(u.backup_json) : null, credential: { scheme: u.password_hash ? "legacy_password" : "none", revision: 0 } };
   }
 
   // ---------- cohorts ----------
@@ -297,7 +309,84 @@ export async function createApp(opts: AppOptions = {}) {
       return json({ user: userView(user, config.adminPubkeys.has(pubkey)) }, 200, { "set-cookie": sessionCookie(req, token) });
     }
 
+    if (path === "/api/auth/opaque/register/start" && m === "POST") {
+      const b = await body(req);
+      const s = await currentSession(req);
+      const identifier = s ? (s.user.username ?? "") : cleanName(b.identifier, "Username or email", 120, true).toLowerCase();
+      if (!identifier) throw new HttpError(400, "This account has no username to register a password for.");
+      if (s && b.identifier !== undefined && String(b.identifier).toLowerCase() !== identifier) throw new HttpError(400, "Registration must use your account username.");
+      if (!s && !/^[a-z0-9._@+-]{3,120}$/.test(identifier)) throw new HttpError(400, "Username may only use letters, numbers and . _ @ + -");
+      return json({ registrationResponse: credentials.registrationResponse(identifier, b.registrationRequest), identifier, serverPublicKey: credentials.serverPublicKey() });
+    }
+
+    if (path === "/api/auth/opaque/login/start" && m === "POST") {
+      const b = await body(req);
+      const identifier = String(b.identifier ?? "").trim().toLowerCase().slice(0, 120);
+      const att = loginAttempts.get(identifier || "-");
+      if (att && att.reset > Date.now() && att.n >= 10) throw new HttpError(429, "Too many attempts. Try again in a few minutes.");
+      const user = identifier ? await store.userByUsername(identifier) : null;
+      return json(await credentials.loginStart(identifier || "-", b.startLoginRequest, user, config.legacyPasswordLogin));
+    }
+
+    if (path === "/api/auth/opaque/login/finish" && m === "POST") {
+      const b = await body(req);
+      let done;
+      try { done = credentials.loginFinish(b.loginId, b.finishLoginRequest); }
+      catch (e: any) {
+        const key = e.identifier ?? "-";
+        const prev = loginAttempts.get(key);
+        const cur = prev && prev.reset > Date.now() ? prev : { n: 0, reset: Date.now() + 10 * 60_000 };
+        cur.n++; loginAttempts.set(key, cur);
+        throw e;
+      }
+      loginAttempts.delete(done.identifier);
+      const user = (await store.userById(done.userId))!;
+      const token = await createSession(user.id, "password");
+      return json({ user: await userViewFull(user, false), ...(await backupView(user)) }, 200, { "set-cookie": sessionCookie(req, token) });
+    }
+
+    if (path === "/api/auth/signup" && m === "POST") {
+      const b = await body(req);
+      const displayName = cleanName(b.displayName, "Name", 80, true);
+      const identifier = cleanName(b.identifier, "Username or email", 120, true).toLowerCase();
+      if (!/^[a-z0-9._@+-]{3,120}$/.test(identifier)) throw new HttpError(400, "Username may only use letters, numbers and . _ @ + -");
+      const npub = String(b.backup?.npub ?? "");
+      const pubkey = npubToHex(npub);
+      if (!pubkey) throw new HttpError(400, "A valid npub is required");
+      const cred = Credentials.validate(b, npub);
+      await Credentials.verifyProof(b.proof, pubkey, "signup", (n) => store.consumeChallenge(n));
+      const agentName = b.agentName !== undefined ? cleanName(b.agentName, "Chief of Staff name", 60) : "";
+      const created = await store.createUser({ npub, pubkey, username: identifier, email: identifier.includes("@") ? identifier : null, display_name: displayName, agent_name: agentName });
+      if (!("user" in created)) {
+        throw created.conflict === "username"
+          ? new HttpError(409, "That username is already taken. Sign in instead.", "username_taken")
+          : new HttpError(409, "That key already has an account. Sign in instead.", "npub_taken");
+      }
+      try { await credentials.put(created.user.id, cred, 0, "new"); }
+      catch (e) { await store.deleteUser(created.user.id); throw e; }
+      const token = await createSession(created.user.id, "password");
+      return json({ user: await userViewFull(created.user) }, 200, { "set-cookie": sessionCookie(req, token) });
+    }
+
+    if (path === "/api/me/credentials" && m === "PUT") {
+      const s = await requireUser(req);
+      const b = await body(req);
+      if (!s.user.username) throw new HttpError(400, "This account has no username to register a password for.");
+      const cred = Credentials.validate(b, s.user.npub);
+      await Credentials.verifyProof(b.proof, s.user.pubkey, "credentials", (n) => store.consumeChallenge(n));
+      const existing = await credentials.get(s.user.id);
+      const expected = Number(b.expectedRevision ?? 0);
+      if (!Number.isSafeInteger(expected) || expected < 0) throw new HttpError(400, "Invalid expectedRevision");
+      if ((existing?.revision ?? 0) !== expected) throw new HttpError(409, "Credentials changed concurrently. Reload and try again.", "revision_conflict");
+      const saved = await credentials.put(s.user.id, cred, expected, existing ? "change" : s.user.password_hash ? "legacy_password_migration" : "added");
+      // Only after the OPAQUE credential is durable does the legacy hash stop working (no lockout on partial failure).
+      if (s.user.password_hash) await store.db.update("users", String(s.user.id), { password_hash: null }, { password_hash: { eq: s.user.password_hash } });
+      const user = (await store.userById(s.user.id))!;
+      return json({ user: await userViewFull(user, s.isAdmin), credential: { scheme: "opaque", revision: saved.revision, ksf: saved.ksf } });
+    }
+
     if (path === "/api/auth/login" && m === "POST") {
+      if (!config.legacyPasswordLogin) throw new HttpError(410, "Password sign-in now happens on your device. Update the app or use the website sign-in.", "legacy_login_retired");
       const b = await body(req);
       const id = String(b.identifier ?? "").trim().toLowerCase();
       const password = String(b.password ?? "");
@@ -305,7 +394,8 @@ export async function createApp(opts: AppOptions = {}) {
       const att = loginAttempts.get(key);
       if (att && att.reset > Date.now() && att.n >= 10) throw new HttpError(429, "Too many attempts. Try again in a few minutes.");
       const user = await store.userByUsername(id);
-      const ok = !!user?.password_hash && await Bun.password.verify(password, user.password_hash);
+      // Migrated accounts never accept the legacy route, even if the hash removal has not completed yet.
+      const ok = !!user?.password_hash && !(await credentials.get(user.id)) && await Bun.password.verify(password, user.password_hash);
       if (!ok) {
         const cur = att && att.reset > Date.now() ? att : { n: 0, reset: Date.now() + 10 * 60_000 };
         cur.n++; loginAttempts.set(key, cur);
@@ -325,7 +415,7 @@ export async function createApp(opts: AppOptions = {}) {
     if (path === "/api/me") {
       if (m === "GET") {
         const s = await currentSession(req);
-        return json({ user: s ? userView(s.user, s.isAdmin) : null });
+        return json({ user: s ? await userViewFull(s.user, s.isAdmin) : null });
       }
       if (m === "PATCH") {
         const s = await requireUser(req);
@@ -373,7 +463,7 @@ export async function createApp(opts: AppOptions = {}) {
 
     if (path === "/api/me/backup" && m === "GET") {
       const s = await requireUser(req);
-      return json({ backup: s.user.backup_json ? JSON.parse(s.user.backup_json) : null });
+      return json(await backupView(s.user));
     }
 
     if (path === "/api/me/enrolments" && m === "GET") {
@@ -486,6 +576,7 @@ export async function createApp(opts: AppOptions = {}) {
         user = await store.updateUser(user.id, { agent_name: cleanName(b.agentName, "Chief of Staff name", 60, true) });
       } else if (!user.agent_name) throw new HttpError(400, "Chief of Staff name is required");
     } else {
+      if (!config.legacyPasswordSignup) throw new HttpError(410, "Create your account first: passwords now stay on your device.", "legacy_signup_retired");
       const displayName = cleanName(b.displayName, "Name", 80, true);
       const identifier = cleanName(b.identifier, "Username or email", 120, true).toLowerCase();
       if (!/^[a-z0-9._@+-]{3,120}$/.test(identifier)) throw new HttpError(400, "Username may only use letters, numbers and . _ @ + -");
@@ -717,7 +808,7 @@ export async function createApp(opts: AppOptions = {}) {
       return await staticFile(url);
     } catch (e) {
       if (e instanceof CourseCreditError) return json({ error: e.message, code: "course_credit_unavailable" }, e.status);
-      if (e instanceof HttpError) return json({ error: e.message, code: e.code }, e.status);
+      if (e instanceof HttpError || e instanceof CredentialError) return json({ error: e.message, code: e.code }, e.status);
       if (e instanceof NstackError) {
         console.error("NStack error", e.status, e.code, e.message);
         return json({ error: "The service is temporarily unavailable. Please try again shortly.", code: "storage_unavailable" }, 503, { "retry-after": "5" });
