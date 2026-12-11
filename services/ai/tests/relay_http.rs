@@ -127,6 +127,10 @@ struct Env {
 }
 
 async fn env(mode: Mode, fund: bool, upstream_port: Option<u16>) -> Env {
+    configured_env(mode, fund, upstream_port, "test", vec![]).await
+}
+
+async fn configured_env(mode: Mode, fund: bool, upstream_port: Option<u16>, payment_mode: &str, allocator_npubs: Vec<String>) -> Env {
     let pool = fresh_db().await;
     install_tariff(&pool).await;
     let seen = Arc::new(Seen::default());
@@ -145,9 +149,9 @@ async fn env(mode: Mode, fund: bool, upstream_port: Option<u16>) -> Env {
         atc_host: String::new(),
         upstream_suffix: ".tinfoil.sh".into(),
         router_host_ttl: Duration::from_secs(60),
-        allocator_npubs: vec![],
+        allocator_npubs,
         admin_npubs: vec![],
-        payment_mode: "test".into(),
+        payment_mode: payment_mode.into(),
         max_request_bytes: 1024 * 1024,
         drain_timeout: Duration::from_secs(5),
         drain_max_bytes: 1024 * 1024,
@@ -429,4 +433,93 @@ async fn unbilled_rejections_release_and_other_enclave_rejections_stay_pending()
     e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap().bytes().await.unwrap();
     let r = e.wait_state(call, "pending_reconcile").await;
     assert_eq!(r["reason"], "missing_usage");
+}
+
+#[tokio::test]
+async fn signed_trial_allocations_are_test_only_idempotent_and_account_scoped() {
+    use serde_json::json;
+
+    let allocator = nostr::key::Keys::generate();
+    let e = configured_env(Mode::Stream, false, None, "test", vec![npub(&allocator)]).await;
+    let live = configured_env(Mode::Stream, false, None, "live", vec![npub(&allocator)]).await;
+    let authorization_id = Uuid::new_v4();
+    let evidence = json!({"mode": "test", "authorization_id": authorization_id});
+    let trial = |account_id, amount_cents| json!({
+        "source_ref": format!("test:trial:{authorization_id}:{account_id}"),
+        "account_id": account_id,
+        "kind": "trial",
+        "amount_cents": amount_cents,
+        "evidence": evidence,
+    });
+    let post = |env: &Env, keys: &nostr::key::Keys, body: Value| {
+        let url = format!("{}/internal/v1/allocations", env.base);
+        let body = serde_json::to_vec(&body).unwrap();
+        env.http.post(&url).header("authorization", testsign::header(keys, &url, "POST", &body, now())).body(body).send()
+    };
+    let get = |path: &str, keys: &nostr::key::Keys| {
+        let url = format!("{}{path}", e.base);
+        e.http.get(&url).header("authorization", testsign::header(keys, &url, "GET", b"", now())).send()
+    };
+
+    let a = trial(e.payer.account, 2100);
+    assert_eq!(post(&e, &e.payer.keys, a.clone()).await.unwrap().status(), 403);
+    assert_eq!(post(&e, &allocator, trial(e.payer.account, 2500)).await.unwrap().status(), 400);
+    let mut invalid_ref = a.clone();
+    invalid_ref["source_ref"] = json!("test:trial:unbound");
+    assert_eq!(post(&e, &allocator, invalid_ref).await.unwrap().status(), 400);
+    let mut live_trial = trial(live.payer.account, 2100);
+    live_trial["evidence"]["mode"] = json!("live");
+    let res = post(&live, &allocator, live_trial).await.unwrap();
+    assert_eq!(res.status(), 400);
+    assert_eq!(res.json::<Value>().await.unwrap()["message"], "trial allocations require PAYMENT_MODE=test");
+    assert_eq!(ledger::projection(&live.pool, live.payer.account).await.unwrap()["available"]["pico_usd"], "0");
+
+    let other = nostr::key::Keys::generate();
+    let res = get("/v1/account", &other).await.unwrap();
+    assert_eq!(res.status(), 200);
+    let opened = res.json::<Value>().await.unwrap();
+    assert_eq!(opened["owner"]["npub"], npub(&other));
+    assert_eq!(opened["available"]["pico_usd"], "0");
+    assert_eq!(opened["admission"]["state"], "insufficient_credit");
+    let other_id = Uuid::parse_str(opened["account_id"].as_str().unwrap()).unwrap();
+    assert_ne!(e.payer.account, other_id);
+
+    for (keys, account_id) in [(&e.payer.keys, e.payer.account), (&other, other_id)] {
+        let body = trial(account_id, 2100);
+        let res = post(&e, &allocator, body.clone()).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let lot = res.json::<Value>().await.unwrap();
+        assert_eq!(lot["replayed"], false);
+        assert_eq!(lot["kind"], "trial");
+        assert_eq!(lot["amount"]["pico_usd"], "21000000000000");
+
+        let res = post(&e, &allocator, body).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let replay = res.json::<Value>().await.unwrap();
+        assert_eq!(replay["replayed"], true);
+        assert_eq!(replay["lot_id"], lot["lot_id"]);
+
+        let projection = get("/v1/account", keys).await.unwrap().json::<Value>().await.unwrap();
+        assert_eq!(projection["account_id"], account_id.to_string());
+        assert_eq!(projection["available"]["pico_usd"], "21000000000000");
+        assert_eq!(projection["trial"], projection["available"]);
+        assert_eq!(projection["purchased"]["pico_usd"], "0");
+
+        let history = get("/v1/account/entries", keys).await.unwrap().json::<Value>().await.unwrap();
+        let entries = history["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["lot_id"], lot["lot_id"]);
+        assert_eq!(entries[0]["kind"], "allocation");
+        assert_eq!(entries[0]["actor"], npub(&allocator));
+        assert_eq!(entries[0]["memo"], json!({"kind": "trial", "evidence": evidence}));
+    }
+
+    let call = Uuid::new_v4();
+    let res = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    res.bytes().await.unwrap();
+    e.wait_state(call, "settled").await;
+    let projection = ledger::projection(&e.pool, e.payer.account).await.unwrap();
+    assert_eq!(projection["trial"]["pico_usd"], "20999946000000");
+    assert_eq!(ledger::audit(&e.pool).await.unwrap()["ok"], true);
 }

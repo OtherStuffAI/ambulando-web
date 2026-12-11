@@ -152,6 +152,7 @@ held -> released   (only when no dispatch was ever recorded)
   "available": {"pico_usd": "0", "display": "USD 0.00"},
   "monthly_included": {"pico_usd": "...", "display": "...", "expires_at": "RFC3339|null"},
   "purchased": {"pico_usd": "...", "display": "..."},
+  "trial": {"pico_usd": "...", "display": "..."},
   "held": {"pico_usd": "...", "display": "...", "open_calls": 0},
   "pending_reconcile": {"count": 0},
   "debt": {"pico_usd": "0", "display": "USD 0.00"},
@@ -185,6 +186,8 @@ Signed by an `ALLOCATOR_NPUBS` key. Every operation is idempotent by `source_ref
 ```
 
 Allowed amounts: `monthly_included` 5000 cents once per `(account, period_start)`; `purchased` 2500 or 5000 cents. `evidence.mode` must match the service's `PAYMENT_MODE` (default `test`), so test-mode payments can never mint live credit.
+
+The existing allocator can also submit `kind: "trial"` for exactly 2100 USD cents on an existing account when `PAYMENT_MODE=test`. Omit both period fields and send `evidence: {"mode":"test","authorization_id":"<non-nil authorization UUID>"}` with `source_ref: "test:trial:<authorization UUID>:<account UUID>"` (canonical lowercase UUIDs in the source reference). Use the same authorization UUID on retry. Each account has its own source reference for that authorization. The allocation is recorded as a trial lot and contributes to `available`. Settlement spends expiring monthly credit first, then trial, purchased and adopted credit.
 
 - `POST /internal/v1/reversals` `{ "source_ref": "stripe:refund:re_123", "allocation_source_ref": "stripe:invoice:in_123:ai", "amount_cents": 5000 }` removes unspent remaining credit from that lot; any already-spent portion becomes debt.
 

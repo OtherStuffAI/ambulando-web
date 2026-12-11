@@ -81,6 +81,7 @@ pub struct Balances {
     pub monthly_expires: Option<DateTime<Utc>>,
     pub purchased: i64,
     pub adopted: i64,
+    pub trial: i64,
     pub held: i64,
     pub open_calls: i64,
     pub pending: i64,
@@ -89,7 +90,7 @@ pub struct Balances {
 
 impl Balances {
     pub fn available(&self) -> i64 {
-        self.monthly + self.purchased + self.adopted - self.held - self.debt
+        self.monthly + self.purchased + self.adopted + self.trial - self.held - self.debt
     }
 }
 
@@ -99,7 +100,8 @@ async fn balances<'e, E: sqlx::PgExecutor<'e> + Copy>(ex: E, account: Uuid) -> L
            COALESCE(SUM(remaining) FILTER (WHERE kind='monthly_included'),0)::bigint AS monthly,
            MIN(expires_at) FILTER (WHERE kind='monthly_included' AND remaining > 0) AS monthly_expires,
            COALESCE(SUM(remaining) FILTER (WHERE kind='purchased'),0)::bigint AS purchased,
-           COALESCE(SUM(remaining) FILTER (WHERE kind='adopted'),0)::bigint AS adopted
+           COALESCE(SUM(remaining) FILTER (WHERE kind='adopted'),0)::bigint AS adopted,
+           COALESCE(SUM(remaining) FILTER (WHERE kind='trial'),0)::bigint AS trial
          FROM lots WHERE account_id=$1 AND (expires_at IS NULL OR expires_at > now())",
     )
     .bind(account)
@@ -119,6 +121,7 @@ async fn balances<'e, E: sqlx::PgExecutor<'e> + Copy>(ex: E, account: Uuid) -> L
         monthly_expires: lots.get("monthly_expires"),
         purchased: lots.get("purchased"),
         adopted: lots.get("adopted"),
+        trial: lots.get("trial"),
         held: calls.get("held"),
         open_calls: calls.get("open_calls"),
         pending: calls.get("pending"),
@@ -171,6 +174,7 @@ pub async fn projection(pool: &PgPool, account: Uuid) -> LResult<Value> {
         "monthly_included": {"pico_usd": b.monthly.to_string(), "display": money::display(b.monthly), "expires_at": b.monthly_expires},
         "purchased": money::amount(b.purchased),
         "adopted": money::amount(b.adopted),
+        "trial": money::amount(b.trial),
         "held": {"pico_usd": b.held.to_string(), "display": money::display(b.held), "open_calls": b.open_calls},
         "pending_reconcile": {"count": b.pending},
         "debt": money::amount(b.debt),
@@ -507,7 +511,7 @@ pub async fn release_unsent(pool: &PgPool, call: Uuid, reason: &str, after_dispa
 async fn charge(tx: &mut Tx<'_>, account: Uuid, call: Uuid, amount: i64, actor: &str) -> LResult<i64> {
     let lots = sqlx::query(
         "SELECT id, remaining FROM lots WHERE account_id=$1 AND remaining > 0 AND (expires_at IS NULL OR expires_at > now())
-         ORDER BY CASE kind WHEN 'monthly_included' THEN 0 WHEN 'purchased' THEN 1 ELSE 2 END, expires_at NULLS LAST, created_at, id FOR UPDATE",
+         ORDER BY CASE kind WHEN 'monthly_included' THEN 0 WHEN 'trial' THEN 1 WHEN 'purchased' THEN 2 ELSE 3 END, expires_at NULLS LAST, created_at, id FOR UPDATE",
     )
     .bind(account)
     .fetch_all(&mut **tx)
@@ -705,7 +709,21 @@ pub async fn allocate(pool: &PgPool, a: Allocation, actor: &str, payment_mode: &
                 return Err(LedgerError::BadRequest("purchased amount must be 2500 or 5000 cents without a period".into()));
             }
         }
-        _ => return Err(LedgerError::BadRequest("kind must be monthly_included or purchased".into())),
+        "trial" => {
+            if payment_mode != "test" {
+                return Err(LedgerError::BadRequest("trial allocations require PAYMENT_MODE=test".into()));
+            }
+            if a.amount_cents != 2100 || a.period_start.is_some() || a.period_end.is_some() {
+                return Err(LedgerError::BadRequest("trial amount must be 2100 cents without a period".into()));
+            }
+            let authorization_id = a.evidence.get("authorization_id").and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok()).filter(|id| !id.is_nil())
+                .ok_or_else(|| LedgerError::BadRequest("trial requires a non-nil evidence.authorization_id UUID".into()))?;
+            if a.source_ref != format!("test:trial:{authorization_id}:{}", a.account_id) {
+                return Err(LedgerError::BadRequest("trial source_ref must bind the authorization and account IDs".into()));
+            }
+        }
+        _ => return Err(LedgerError::BadRequest("kind must be monthly_included, purchased or trial".into())),
     }
     if a.evidence.get("mode").and_then(Value::as_str) != Some(payment_mode) {
         return Err(LedgerError::BadRequest(format!("evidence.mode must be {payment_mode}")));
