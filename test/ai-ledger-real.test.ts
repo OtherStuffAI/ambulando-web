@@ -1,7 +1,8 @@
 // Real cross-service test: website commerce -> actual ambulando-ai binary -> disposable PostgreSQL.
 // Run via services/ai/scripts/website-integration.sh (skipped otherwise). Synthetic keys, test-mode Stripe doubles.
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { decode } from "nostr-tools/nip19";
+import { PostgresDb } from "../src/postgres.ts";
 import { AiLedger } from "../src/ai-ledger.ts";
 import { keyProof, nip49Backup, opaqueRegister } from "../src/shared/credentials.ts";
 import { signStripePayload } from "../src/stripe.ts";
@@ -11,12 +12,35 @@ import { newNstack, setup } from "./helpers.ts";
 
 const base = process.env.AI_SERVICE_FIXTURE, appNsec = process.env.AI_FIXTURE_APP_NSEC;
 
-describe.skipIf(!base || !appNsec)("website commerce against the real AI ledger", () => {
+const pgPort = process.env.AI_FIXTURE_PG_PORT;
+
+describe.skipIf(!base || !appNsec || !pgPort)("website commerce against the real AI ledger", () => {
+  let admin: PostgresDb | undefined;
+  let closeWeb: (() => Promise<void>) | undefined;
+  afterEach(async () => {
+    await closeWeb?.();
+    await admin?.close();
+  });
   test("subscription and top-up allocate once each in the real ledger; replays and redelivery do not", async () => {
     const appSk = decode(appNsec!).data as Uint8Array;
     const ns = newNstack(undefined, appSk);
     const ledger = new AiLedger(base!, appNsec!);
-    const s = await setup({ shared: ns, aiLedger: ledger });
+    if (!/^\d+$/.test(pgPort!)) throw new Error("Invalid test cluster port");
+    const db = admin = new PostgresDb(`postgres://postgres@127.0.0.1:${pgPort}/web_ai_fixture`);
+    await db.initialize();
+    await db.transaction(tx => tx.markReady(ns.nstack.appNpub, ns.owner));
+    // Web has its own schema. Ledger writes must still use the signed service API.
+    await db.sql`CREATE ROLE web_fixture LOGIN`;
+    await db.sql`GRANT USAGE ON SCHEMA ambulando_web TO web_fixture`;
+    await db.sql`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ambulando_web TO web_fixture`;
+    await db.sql`REVOKE INSERT, UPDATE, DELETE ON ambulando_web._cutover, ambulando_web._schema_migrations FROM web_fixture`;
+    const s = await setup({ shared: ns, aiLedger: ledger, config: {
+      webStore: "postgres", webDatabaseUrl: `postgres://web_fixture@127.0.0.1:${pgPort}/web_ai_fixture`,
+    } });
+    closeWeb = s.app.close;
+    expect(s.app.store.db).toBeInstanceOf(PostgresDb);
+    const [permissions] = await db.sql`SELECT has_table_privilege('web_fixture', 'public.lots', 'UPDATE') AS can_update`;
+    expect(permissions.can_update).toBe(false);
     await s.admin.put("/api/admin/stripe", { secretKey: "sk_test_abcdefgh123", publishableKey: "pk_test_abcdefgh123", webhookSecret: "whsec_testsecret1" });
     const c = s.anon();
     const sk = generateSecretKey();
@@ -62,6 +86,23 @@ describe.skipIf(!base || !appNsec)("website commerce against the real AI ledger"
     const refunded: any = await (await c.get("/api/ai/account")).json();
     expect(refunded.projection.purchased.display).toBe("USD 0.00");
     expect(refunded.projection.available.display).toBe("USD 50.00");
+
+    // Join actual Web receipts and ledger history across schemas in the same disposable database.
+    const allocations = await db.sql`
+      SELECT o.id, l.kind, l.remaining::text AS remaining
+      FROM ambulando_web.payment_ops o JOIN public.lots l USING (source_ref)
+      WHERE o.state = 'done' AND o.kind IN ('ai_monthly','ai_topup') ORDER BY l.kind`;
+    expect([...allocations]).toEqual([
+      { id: invId + ":ai", kind: "monthly_included", remaining: "50000000000000" },
+      { id: tcs.id + ":ai", kind: "purchased", remaining: "0" },
+    ]);
+    const reversals = await db.sql`
+      SELECT r.amount::text AS amount FROM ambulando_web.payment_ops o
+      JOIN public.reversals r ON o.id = r.source_ref
+      JOIN public.lots l ON r.lot_id = l.id AND o.source_ref = l.source_ref
+      WHERE o.kind = 'ai_reversal' AND o.state = 'done'`;
+    expect([...reversals]).toEqual([{ amount: "25000000000000" }]);
+    expect(await db.query("stripe_events", { where: { state: { eq: "done" } } })).toHaveLength(5);
 
     // Directly replaying an allocation with different terms is refused by the real ledger.
     const acct = await ledger.ensureAccount(npub);
