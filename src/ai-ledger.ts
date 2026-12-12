@@ -36,7 +36,7 @@ export class AiLedger {
 
   projection(npub: string) { return this.call("POST", "/internal/v1/accounts/projection", { owner_kind: "person", owner_ref: npub }); }
   ensureAccount(npub: string) { return this.call<{ account_id: string }>("POST", "/internal/v1/accounts", { owner_kind: "person", owner_ref: npub, admin_npubs: [] }); }
-  allocate(a: { source_ref: string; account_id: string; kind: "monthly_included" | "purchased"; amount_cents: number; period_start?: string; period_end?: string; evidence: Record<string, unknown> }) {
+  allocate(a: { source_ref: string; account_id: string; kind: "monthly_included" | "purchased" | "trial"; amount_cents: number; period_start?: string; period_end?: string; evidence: Record<string, unknown> }) {
     return this.call("POST", "/internal/v1/allocations", a);
   }
   reverse(r: { source_ref: string; allocation_source_ref: string; amount_cents: number }) { return this.call("POST", "/internal/v1/reversals", r); }
