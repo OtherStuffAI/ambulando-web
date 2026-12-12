@@ -1,0 +1,26 @@
+{
+  "status": "proposed, inactive",
+  "tariff": {
+    "id": "kimi-k3-1-pro_tinfoil-list-2026-12-12_x2",
+    "model": "kimi-k3-1-pro",
+    "input_pico_per_token": 8000000,
+    "cached_input_pico_per_token": 800000,
+    "output_pico_per_token": 40000000,
+    "max_output_tokens": 8192,
+    "notes": "2x Tinfoil list 2026-12-12. Local 8192 output policy per generation. Built-in tool costs excluded."
+  },
+  "evidence": {
+    "source_urls": [
+      "https://tinfoil.sh/pricing",
+      "https://docs.tinfoil.sh/models/catalog",
+      "https://docs.tinfoil.sh/guides/proxy-server"
+    ],
+    "retrieved": "2026-12-12",
+    "catalog_context": "1M",
+    "wholesale_usd_per_million": {
+      "input": "4.00",
+      "cached_input": "0.40",
+      "output": "20.00"
+    }
+  }
+}

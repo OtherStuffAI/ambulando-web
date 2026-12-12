@@ -19,11 +19,11 @@ pub fn npub(keys: &nostr::key::Keys) -> String {
     keys.public_key().to_bech32().unwrap()
 }
 
-pub const MODEL: &str = "test-model";
+pub const MODEL: &str = "gpt-oss-120b";
 
 pub fn tariff() -> Tariff {
     // Fixture prices only (not a real Tinfoil tariff): 0.3 µUSD/input token, 1.2 µUSD/output token.
-    Tariff { id: "test-model@fixture-1".into(), model: MODEL.into(), input: 300_000, cached_input: Some(30_000), output: 1_200_000, max_output_tokens: 4096 }
+    Tariff { id: "gpt-oss-120b@fixture-1".into(), model: MODEL.into(), input: 300_000, cached_input: Some(30_000), output: 1_200_000, max_output_tokens: 4096 }
 }
 
 pub async fn install_tariff(pool: &PgPool) {

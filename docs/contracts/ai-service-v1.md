@@ -12,7 +12,7 @@ The service has two jobs:
 
 - All amounts are signed 64-bit integers in **pico-USD**; JSON field names say so explicitly (`pico_usd`), never micro-USD or dollars (`1 USD = 1_000_000_000_000`), customer retail price. JSON carries them as decimal strings (`"210000000000"`) plus a display string (`"USD 0.21"`). No floating point anywhere in accounting.
 - Usage charges are rounded **up** to a whole pico-USD per call.
-- **Admission gate:** `ADMISSION_MIN = USD 0.21`. A call is admitted only when `available >= ADMISSION_MIN`.
+- **Admission gate:** `ADMISSION_MIN = USD 0.21`. Account and agent status report this floor. Each safe active tariff in `GET /v1/tariffs` also reports its own `minimum` amount. Compare exact `pico_usd` strings as integers because display amounts truncate fractional cents.
 - **Top-up options** offered to clients: USD 25 and USD 50 (`[2500, 5000]` cents). The service never initiates purchases; ambulando-web sells them.
 
 ### Lots and spend order
@@ -128,10 +128,10 @@ admitted(held) -> dispatched -> settled
 held -> released   (only when no dispatch was ever recorded)
 ```
 
-1. **Admission** (one Postgres transaction, `SELECT … FOR UPDATE` on the billing account): grant exists for this agent, not revoked/expired; account has no debt and `available >= ADMISSION_MIN`; tariff active for the model. Inserts the call (unique `call_id`, bound to the authenticated agent, the grant's payer account, the model, the upstream host/path and the SHA-256 of the exact ciphertext body that the NIP-98 `payload` tag committed to) and a hold of `ADMISSION_MIN` with the tariff version frozen on the call. N concurrent calls therefore need N × USD 0.21 available.
+1. **Admission** (one Postgres transaction, `SELECT … FOR UPDATE` on the billing account): grant exists for this agent, not revoked/expired; account has no debt and `available >= model_hold`; tariff active for the model. Inserts the call (unique `call_id`, bound to the authenticated agent, the grant's payer account, the model, the upstream host/path and the SHA-256 of the exact ciphertext body that the NIP-98 `payload` tag committed to) and a hold of `max(ADMISSION_MIN, context_ceiling × highest_input_rate + max_output_tokens × output_rate)` with the tariff version frozen on the call. Concurrent calls require the sum of their holds. Unknown context ceilings and arithmetic overflow prevent admission.
 2. **Dispatch** is committed before the upstream request starts.
-3. **Settlement** from `X-Tinfoil-Usage-Metrics`: `charge = ceil(prompt_uncached × input + cached × cached_input + completion × output)` using the call's frozen tariff. The hold is released and the charge debited across lots in spend order in one transaction. If lots cannot cover the charge, the shortfall becomes `debt` (accepted modest per-call exposure; no worst-case reservation).
-4. **Uncertainty**: missing/unparseable usage, model mismatch in usage, unpriced dimensions (`web_search_calls > 0`, `other_cost_usd > 0`, cached tokens without a cached tariff), upstream reset, relay crash after dispatch → `pending_reconcile`. The hold stays; nothing is charged from a guess and nothing is released on a timeout. If the client disconnects, the relay keeps reading upstream (bounded by `DRAIN_TIMEOUT`, default 120 s, and `DRAIN_MAX_BYTES`) to obtain the trailer.
+3. **Settlement** from `X-Tinfoil-Usage-Metrics`: `charge = ceil(prompt_uncached × input + cached × cached_input + completion × output)` using the call's frozen tariff. The hold is released and the charge debited across lots in spend order in one transaction. If lots cannot cover the charge, the shortfall becomes `debt` (for example after an in-flight reversal or expiry).
+4. **Uncertainty**: missing, ambiguous or unparseable usage, usage beyond the prompt or output bound, automatic charge above the recorded hold, model mismatch in usage, unpriced dimensions (`web_search_calls > 0`, `other_cost_usd > 0`, cached tokens without a cached tariff), upstream reset, relay crash after dispatch → `pending_reconcile`. The hold stays; nothing is charged from a guess and nothing is released on a timeout. If the client disconnects, the relay keeps reading upstream (bounded by `DRAIN_TIMEOUT`, default 120 s, and `DRAIN_MAX_BYTES`) to obtain the trailer.
 5. **Release** only when the upstream request was never sent (admission succeeded, dispatch never committed, or the connection to upstream failed before any byte was written), or when upstream refused without usage: 401/402/403 (the relay's own key/account was refused; observed live, Tinfoil's enclave-hosted router seals its `invalid_api_key` 401 with a response nonce), or another client error (400, 404, 405, 413, 415, 422) **without** an `Ehbp-Response-Nonce` (produced before the enclave opened the request, EHBP §5.3). Tinfoil documents that "failed or rejected requests are not billed" (tinfoil.sh/pricing, read 2026-12-10). Reason `upstream_rejected_unbilled_<status>`. 5xx, 429, rejections carrying a nonce and anything with usage follow step 3/4.
 6. **Duplicate `call_id`**: never re-dispatches, whatever headers or body accompany it. For the agent that made the call it returns `409 call_replayed` with the original receipt (including `ciphertext_sha256`), so a tampered header or reused id cannot move billing to another payer, grant or model. Any other authenticated agent gets `409 call_id_unavailable` with no receipt, account or digest data.
 7. **Startup recovery**: calls left `held` without dispatch are released; calls left `dispatched` become `pending_reconcile`.
@@ -199,7 +199,7 @@ JSON `{"error": "<code>", "message": "…", …}`. Relay errors before upstream 
 | --- | --- | --- |
 | 400 | `bad_request`, `upstream_not_allowed`, `missing_header`, `model_not_priced` | malformed or disallowed request |
 | 401 | `unauthenticated` | missing/invalid NIP-98, wrong URL/method/payload, stale, replayed |
-| 402 | `insufficient_credit` | below USD 0.21; body includes `available` and `topup_options_usd_cents` |
+| 402 | `insufficient_credit` | below the model hold. Body includes `minimum`, `available` and `topup_options_usd_cents` |
 | 402 | `account_debt` | outstanding debt must be repaid by allocation |
 | 403 | `grant_invalid` | grant missing, not for this agent, revoked or expired |
 | 403 | `forbidden` | caller lacks the role |
@@ -219,4 +219,4 @@ Separate CapRover app (`services/ai/captain-definition`), port 80, `GET /health`
 
 - The relay sees identity, timing, sizes and billing metadata.
 - A modified client can send other content shapes; admission does not depend on inspecting bodies.
-- No exact prepaid spending cap: one admitted call can exceed the USD 0.21 gate; the exposure is bounded by the tariff's `max_output_tokens`, the model context limit and per-agent concurrency.
+- The [model hold](../../services/ai/README.md#model-holds) covers one bounded generation. Encrypted built-in tool loops, provider enforcement failures and unpriced fees can exceed it.

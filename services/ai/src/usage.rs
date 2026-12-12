@@ -26,6 +26,29 @@ pub struct Tariff {
     pub max_output_tokens: i32,
 }
 
+impl Tariff {
+    // Conservative binary ceilings for the catalog's 131K and 1M windows.
+    fn context_limit(&self) -> Option<i64> {
+        match self.model.as_str() {
+            "gpt-oss-120b" => Some(131_072),
+            "deepseek-v4-1-flash" | "glm-5-3" | "kimi-k3-1-pro" => Some(1_048_576),
+            _ => None,
+        }
+    }
+
+    pub fn hold(&self) -> Option<i64> {
+        let context = self.context_limit()?;
+        let output = i64::from(self.max_output_tokens);
+        if !(1..=context).contains(&output) || self.input <= 0 || self.output <= 0 || self.cached_input.is_some_and(|v| v < 0) {
+            return None;
+        }
+        // Never rely on cache hits, client estimates or a smaller requested cap.
+        let input_rate = self.input.max(self.cached_input.unwrap_or(0));
+        let bound = context.checked_mul(input_rate)?.checked_add(output.checked_mul(self.output)?)?;
+        Some(bound.max(crate::money::ADMISSION_MIN))
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Pricing {
     Charge(i64),
@@ -72,6 +95,12 @@ pub fn price(u: &Usage, t: &Tariff) -> Pricing {
     if u.model != t.model {
         return Pricing::Uncertain("usage_model_mismatch");
     }
+    if t.hold().is_none() {
+        return Pricing::Uncertain("unbounded_tariff");
+    }
+    if t.context_limit().is_some_and(|limit| u.prompt > limit) {
+        return Pricing::Uncertain("prompt_exceeds_bound");
+    }
     if u.web_search_calls.unwrap_or(0) > 0 {
         return Pricing::Uncertain("unpriced_web_search");
     }
@@ -82,7 +111,6 @@ pub fn price(u: &Usage, t: &Tariff) -> Pricing {
         }
     }
     if u.completion > t.max_output_tokens as i64 {
-        // Still price it: the enclave enforces the limit, so this signals a mismatch worth review.
         return Pricing::Uncertain("completion_exceeds_bound");
     }
     let cached = u.cached_prompt.unwrap_or(0);
@@ -117,26 +145,42 @@ pub fn price(u: &Usage, t: &Tariff) -> Pricing {
 mod tests {
     use super::*;
     fn t() -> Tariff {
-        Tariff { id: "m@1".into(), model: "m".into(), input: 300_000, cached_input: Some(30_000), output: 1_200_000, max_output_tokens: 4096 }
+        Tariff { id: "m@1".into(), model: "gpt-oss-120b".into(), input: 300_000, cached_input: Some(30_000), output: 1_200_000, max_output_tokens: 4096 }
     }
     #[test]
+    fn bounds_and_invalid_tariffs() {
+        let mut tariff = t();
+        assert_eq!(tariff.hold(), Some(crate::money::ADMISSION_MIN));
+        tariff.cached_input = Some(3_000_000);
+        assert_eq!(tariff.hold(), Some(131_072 * 3_000_000 + 4096 * tariff.output));
+        tariff.cached_input = Some(i64::MAX);
+        assert_eq!(tariff.hold(), None);
+        tariff = t();
+        tariff.max_output_tokens = 131_073;
+        assert_eq!(tariff.hold(), None);
+        tariff = t();
+        tariff.model = "unknown".into();
+        assert_eq!(tariff.hold(), None);
+    }
+
+    #[test]
     fn parses_and_prices() {
-        let u = parse("prompt=67,completion=42,total=109,model=m,cost_usd=0.000042").unwrap();
+        let u = parse("prompt=67,completion=42,total=109,model=gpt-oss-120b,cost_usd=0.000042").unwrap();
         assert_eq!(price(&u, &t()), Pricing::Charge(67 * 300_000 + 42 * 1_200_000));
-        let u = parse("model=m,completion=1,prompt=10,cached_prompt_tokens=4").unwrap();
+        let u = parse("model=gpt-oss-120b,completion=1,prompt=10,cached_prompt_tokens=4").unwrap();
         assert_eq!(price(&u, &t()), Pricing::Charge(6 * 300_000 + 4 * 30_000 + 1_200_000));
     }
     #[test]
     fn uncertain_cases() {
         assert_eq!(price(&parse("prompt=1,completion=1,model=x").unwrap(), &t()), Pricing::Uncertain("usage_model_mismatch"));
-        assert_eq!(price(&parse("prompt=1,completion=1,model=m,web_search_calls=1").unwrap(), &t()), Pricing::Uncertain("unpriced_web_search"));
-        assert_eq!(price(&parse("prompt=1,completion=1,model=m,other_cost_usd=0.01").unwrap(), &t()), Pricing::Uncertain("unpriced_other_cost"));
+        assert_eq!(price(&parse("prompt=1,completion=1,model=gpt-oss-120b,web_search_calls=1").unwrap(), &t()), Pricing::Uncertain("unpriced_web_search"));
+        assert_eq!(price(&parse("prompt=1,completion=1,model=gpt-oss-120b,other_cost_usd=0.01").unwrap(), &t()), Pricing::Uncertain("unpriced_other_cost"));
         let mut nc = t();
         nc.cached_input = None;
-        assert_eq!(price(&parse("prompt=5,completion=1,model=m,cached_prompt_tokens=2").unwrap(), &nc), Pricing::Uncertain("cached_tokens_without_cached_tariff"));
-        assert!(parse("prompt=1,completion=1,total=3,model=m").is_err());
-        assert!(parse("prompt=1,prompt=2,completion=1,model=m").is_err());
-        assert!(parse("completion=1,model=m").is_err());
-        assert!(parse("prompt=-1,completion=1,model=m").is_err());
+        assert_eq!(price(&parse("prompt=5,completion=1,model=gpt-oss-120b,cached_prompt_tokens=2").unwrap(), &nc), Pricing::Uncertain("cached_tokens_without_cached_tariff"));
+        assert!(parse("prompt=1,completion=1,total=3,model=gpt-oss-120b").is_err());
+        assert!(parse("prompt=1,prompt=2,completion=1,model=gpt-oss-120b").is_err());
+        assert!(parse("completion=1,model=gpt-oss-120b").is_err());
+        assert!(parse("prompt=-1,completion=1,model=gpt-oss-120b").is_err());
     }
 }

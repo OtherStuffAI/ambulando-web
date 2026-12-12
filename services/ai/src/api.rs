@@ -59,9 +59,9 @@ impl From<LedgerError> for ApiError {
             BadRequest(m) => ApiError::new(StatusCode::BAD_REQUEST, "bad_request", m),
             Forbidden => ApiError::new(StatusCode::FORBIDDEN, "forbidden", "Not permitted for this account."),
             GrantInvalid(r) => ApiError { status: StatusCode::FORBIDDEN, body: json!({"error": "grant_invalid", "reason": r, "message": "The spend grant is missing, revoked, expired or for another agent."}) },
-            InsufficientCredit { available } => ApiError {
+            InsufficientCredit { available, required } => ApiError {
                 status: StatusCode::PAYMENT_REQUIRED,
-                body: json!({"error": "insufficient_credit", "message": "At least USD 0.21 available managed AI credit is required. Top up USD 25 or USD 50.", "available": money::amount(available), "minimum": money::amount(money::ADMISSION_MIN), "topup_options_usd_cents": money::TOPUP_OPTIONS_CENTS}),
+                body: json!({"error": "insufficient_credit", "message": "Insufficient available managed AI credit for this model. Top up USD 25 or USD 50.", "available": money::amount(available), "minimum": money::amount(required), "topup_options_usd_cents": money::TOPUP_OPTIONS_CENTS}),
             },
             AccountDebt { debt } => ApiError {
                 status: StatusCode::PAYMENT_REQUIRED,
@@ -382,7 +382,7 @@ async fn infer(State(st): State<Shared>, method: Method, uri: Uri, headers: Head
     // enclave-hosted router sealed the error; other client errors qualify only when no enclave nonce is present.
     let rejected_before_enclave = relay::UNBILLED_AUTH_REJECTIONS.contains(&status.as_u16())
         || (relay::UNBILLED_REJECTIONS.contains(&status.as_u16()) && !res.headers.contains_key("ehbp-response-nonce"));
-    let header_usage = res.headers.get(relay::USAGE_HEADER).and_then(|v| v.to_str().ok()).map(String::from);
+    let header_usage = relay::single_header(&res.headers, relay::USAGE_HEADER).map(|v| v.map(String::from));
     let mut out_headers = HeaderMap::new();
     relay::copy_response_headers(&res.headers, &mut out_headers);
     out_headers.insert("x-ambulando-call-id", relay::header_value(&call_id.to_string()));

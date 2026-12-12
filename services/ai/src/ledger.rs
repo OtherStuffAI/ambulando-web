@@ -15,7 +15,7 @@ pub enum LedgerError {
     BadRequest(String),
     Forbidden,
     GrantInvalid(&'static str),
-    InsufficientCredit { available: i64 },
+    InsufficientCredit { available: i64, required: i64 },
     AccountDebt { debt: i64 },
     CallReplayed(Value),
     Conflict(&'static str),
@@ -239,8 +239,8 @@ pub async fn create_tariff(pool: &PgPool, t: &Tariff, notes: &str, actor: &str) 
 pub async fn activate_tariff(pool: &PgPool, model: &str, tariff_id: Option<&str>, actor: &str) -> LResult<()> {
     if let Some(id) = tariff_id {
         let t = tariff_by_id(pool, id).await?.ok_or(LedgerError::NotFound)?;
-        if t.model != model {
-            return Err(LedgerError::BadRequest("tariff is for another model".into()));
+        if t.model != model || t.hold().is_none() {
+            return Err(LedgerError::BadRequest("tariff model mismatch or unsafe billing limits".into()));
         }
     }
     sqlx::query("INSERT INTO tariff_activations (model, tariff_id, activated_by) VALUES ($1,$2,$3)").bind(model).bind(tariff_id).bind(actor).execute(pool).await?;
@@ -264,7 +264,7 @@ pub async fn tariff_by_id<'e, E: sqlx::PgExecutor<'e>>(ex: E, id: &str) -> LResu
 
 pub async fn active_tariff<'e, E: sqlx::PgExecutor<'e>>(ex: E, model: &str) -> LResult<Option<Tariff>> {
     Ok(sqlx::query(
-        "SELECT t.* FROM tariffs t JOIN (SELECT tariff_id FROM tariff_activations WHERE model=$1 ORDER BY id DESC LIMIT 1) a ON a.tariff_id = t.id",
+        "SELECT t.* FROM tariffs t JOIN (SELECT tariff_id FROM tariff_activations WHERE model=$1 ORDER BY id DESC LIMIT 1) a ON a.tariff_id = t.id WHERE t.model=$1",
     )
     .bind(model)
     .fetch_optional(ex)
@@ -274,15 +274,15 @@ pub async fn active_tariff<'e, E: sqlx::PgExecutor<'e>>(ex: E, model: &str) -> L
 
 pub async fn active_tariffs(pool: &PgPool) -> LResult<Vec<Value>> {
     let rows = sqlx::query(
-        "SELECT t.* FROM tariffs t JOIN (SELECT DISTINCT ON (model) model, tariff_id FROM tariff_activations ORDER BY model, id DESC) a ON a.tariff_id = t.id ORDER BY t.model",
+        "SELECT t.* FROM tariffs t JOIN (SELECT DISTINCT ON (model) model, tariff_id FROM tariff_activations ORDER BY model, id DESC) a ON a.tariff_id = t.id AND a.model = t.model ORDER BY t.model",
     )
     .fetch_all(pool)
     .await?;
     Ok(rows
         .iter()
-        .map(|r| {
+        .filter_map(|r| {
             let t = tariff_row(r);
-            json!({"id": t.id, "model": t.model, "input_pico_per_token": t.input.to_string(), "cached_input_pico_per_token": t.cached_input.map(|v| v.to_string()), "output_pico_per_token": t.output.to_string(), "max_output_tokens": t.max_output_tokens})
+            Some(json!({"minimum": money::amount(t.hold()?), "id": t.id, "model": t.model, "input_pico_per_token": t.input.to_string(), "cached_input_pico_per_token": t.cached_input.map(|v| v.to_string()), "output_pico_per_token": t.output.to_string(), "max_output_tokens": t.max_output_tokens}))
         })
         .collect())
 }
@@ -421,6 +421,7 @@ pub async fn admit(pool: &PgPool, req: AdmitRequest<'_>) -> LResult<Admitted> {
         return Err(LedgerError::GrantInvalid("grant_expired"));
     }
     let tariff = active_tariff(&mut *tx, req.model).await?.ok_or(LedgerError::ModelNotPriced)?;
+    let required = tariff.hold().ok_or(LedgerError::ModelNotPriced)?;
     if debt > 0 {
         return Err(LedgerError::AccountDebt { debt });
     }
@@ -429,8 +430,8 @@ pub async fn admit(pool: &PgPool, req: AdmitRequest<'_>) -> LResult<Admitted> {
         let held: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(hold_amount),0)::bigint FROM calls WHERE account_id=$1 AND state IN ('held','dispatched','pending_reconcile')").bind(account).fetch_one(&mut *tx).await?;
         lots - held - debt
     };
-    if available < ADMISSION_MIN {
-        return Err(LedgerError::InsufficientCredit { available });
+    if available < required {
+        return Err(LedgerError::InsufficientCredit { available, required });
     }
     let ins = sqlx::query(
         "INSERT INTO calls (id, account_id, grant_id, agent_npub, model, tariff_id, upstream_host, path, hold_amount, ciphertext_sha256, state)
@@ -444,7 +445,7 @@ pub async fn admit(pool: &PgPool, req: AdmitRequest<'_>) -> LResult<Admitted> {
     .bind(&tariff.id)
     .bind(req.upstream_host)
     .bind(req.path)
-    .bind(ADMISSION_MIN)
+    .bind(required)
     .bind(req.ciphertext_sha256)
     .execute(&mut *tx)
     .await?;
@@ -452,7 +453,7 @@ pub async fn admit(pool: &PgPool, req: AdmitRequest<'_>) -> LResult<Admitted> {
         drop(tx);
         return Err(replay_error(pool, req.call_id, req.agent_npub).await?.unwrap_or(LedgerError::Conflict("call_id_unavailable")));
     }
-    entry(&mut tx, account, "hold", None, 0, 0, ADMISSION_MIN, Some(req.call_id), &format!("hold:{}", req.call_id), req.agent_npub, json!({"tariff": tariff.id, "model": req.model})).await?;
+    entry(&mut tx, account, "hold", None, 0, 0, required, Some(req.call_id), &format!("hold:{}", req.call_id), req.agent_npub, json!({"tariff": tariff.id, "model": req.model})).await?;
     tx.commit().await?;
     Ok(Admitted { tariff, account_id: account })
 }
@@ -477,11 +478,11 @@ pub async fn mark_dispatched(pool: &PgPool, call: Uuid) -> LResult<()> {
     Ok(())
 }
 
-async fn lock_call(tx: &mut Tx<'_>, call: Uuid) -> LResult<(Uuid, String, i64, String)> {
+async fn lock_call(tx: &mut Tx<'_>, call: Uuid) -> LResult<(Uuid, String, i64, String, String)> {
     let account: Uuid = sqlx::query_scalar("SELECT account_id FROM calls WHERE id=$1").bind(call).fetch_optional(&mut **tx).await?.ok_or(LedgerError::NotFound)?;
     lock_account(tx, account).await?;
-    let r = sqlx::query("SELECT state, hold_amount, tariff_id FROM calls WHERE id=$1 FOR UPDATE").bind(call).fetch_one(&mut **tx).await?;
-    Ok((account, r.get("state"), r.get("hold_amount"), r.get("tariff_id")))
+    let r = sqlx::query("SELECT state, hold_amount, tariff_id, model FROM calls WHERE id=$1 FOR UPDATE").bind(call).fetch_one(&mut **tx).await?;
+    Ok((account, r.get("state"), r.get("hold_amount"), r.get("tariff_id"), r.get("model")))
 }
 
 async fn release_hold(tx: &mut Tx<'_>, account: Uuid, call: Uuid, hold: i64, actor: &str, memo: Value) -> LResult<()> {
@@ -497,7 +498,7 @@ pub async fn release_undispatched(pool: &PgPool, call: Uuid, reason: &str) -> LR
 /// `after_dispatch` permits the dispatched state for exactly that proven-unsent case.
 pub async fn release_unsent(pool: &PgPool, call: Uuid, reason: &str, after_dispatch: bool) -> LResult<()> {
     let mut tx = pool.begin().await?;
-    let (account, state, hold, _) = lock_call(&mut tx, call).await?;
+    let (account, state, hold, _, _) = lock_call(&mut tx, call).await?;
     if !(state == "held" || (after_dispatch && state == "dispatched")) {
         return Err(LedgerError::Conflict("call_dispatched"));
     }
@@ -542,7 +543,7 @@ pub enum Outcome {
 /// Settle from the upstream usage metrics, or move to pending_reconcile when usage cannot be priced.
 pub async fn finish(pool: &PgPool, call: Uuid, usage_raw: Option<&str>, upstream_status: Option<u16>, failure: Option<&str>) -> LResult<Outcome> {
     let mut tx = pool.begin().await?;
-    let (account, state, hold, tariff_id) = lock_call(&mut tx, call).await?;
+    let (account, state, hold, tariff_id, model) = lock_call(&mut tx, call).await?;
     if state != "dispatched" {
         return Err(LedgerError::Conflict("call_not_dispatched"));
     }
@@ -552,7 +553,9 @@ pub async fn finish(pool: &PgPool, call: Uuid, usage_raw: Option<&str>, upstream
         (Some(f), _) => Err(f.to_string()),
         (None, None) => Err("missing_usage".to_string()),
         (None, Some(Err(e))) => Err(e.to_string()),
+        (None, Some(Ok(_))) if model != tariff.model => Err("tariff_model_mismatch".to_string()),
         (None, Some(Ok(u))) => match usage::price(u, &tariff) {
+            Pricing::Charge(c) if c > hold => Err("charge_exceeds_hold".to_string()),
             Pricing::Charge(c) => Ok(c),
             Pricing::Uncertain(r) => Err(r.to_string()),
         },
@@ -645,7 +648,7 @@ pub async fn resolve(pool: &PgPool, call: Uuid, admin: &str, resolution: &str, u
         return Err(LedgerError::BadRequest("evidence is required".into()));
     }
     let mut tx = pool.begin().await?;
-    let (account, state, hold, tariff_id) = lock_call(&mut tx, call).await?;
+    let (account, state, hold, tariff_id, model) = lock_call(&mut tx, call).await?;
     if state != "pending_reconcile" {
         return Err(LedgerError::Conflict("call_not_pending"));
     }
@@ -655,6 +658,9 @@ pub async fn resolve(pool: &PgPool, call: Uuid, admin: &str, resolution: &str, u
             let raw = usage_raw.ok_or_else(|| LedgerError::BadRequest("usage is required".into()))?;
             let u = usage::parse(raw).map_err(|e| LedgerError::BadRequest(e.into()))?;
             let t = tariff_by_id(&mut *tx, &tariff_id).await?.ok_or(LedgerError::NotFound)?;
+            if t.model != model {
+                return Err(LedgerError::BadRequest("tariff model mismatch".into()));
+            }
             let c = match usage::price(&u, &t) {
                 Pricing::Charge(c) => c,
                 Pricing::Uncertain(r) => return Err(LedgerError::BadRequest(format!("usage cannot be priced: {r}"))),

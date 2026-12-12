@@ -204,13 +204,17 @@ pub struct StreamResult {
 /// Forward data frames to the client channel; capture the usage trailer; keep draining (bounded) if the client leaves.
 pub async fn pump(
     mut body: hyper::body::Incoming,
-    header_usage: Option<String>,
+    header_usage: Result<Option<String>, ()>,
     tx: tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
     drain_timeout: Duration,
     drain_max_bytes: u64,
     total_timeout: Duration,
 ) -> StreamResult {
-    let mut r = StreamResult { usage: header_usage, ..Default::default() };
+    let mut r = StreamResult::default();
+    match header_usage {
+        Ok(v) => r.usage = v,
+        Err(()) => r.failure = Some("invalid_usage_header"),
+    }
     let started = Instant::now();
     let mut gone_at: Option<(Instant, u64)> = None;
     loop {
@@ -232,8 +236,10 @@ pub async fn pump(
         };
         if frame.is_trailers() {
             if let Ok(t) = frame.into_trailers() {
-                if let Some(v) = t.get(USAGE_HEADER).and_then(|v| v.to_str().ok()) {
-                    r.usage = Some(v.to_string());
+                match single_header(&t, USAGE_HEADER) {
+                    Ok(None) => {}
+                    Ok(Some(v)) if r.usage.is_none() => r.usage = Some(v.to_owned()),
+                    _ => r.failure = Some("ambiguous_usage"),
                 }
             }
             continue;

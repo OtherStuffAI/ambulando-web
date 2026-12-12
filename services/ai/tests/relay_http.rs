@@ -23,6 +23,7 @@ enum Mode {
     NoTrailer,
     Slow,
     HeaderUsage,
+    ConflictingUsage,
     Reject401,
     Reject401WithNonce,
     Reject400WithNonce,
@@ -54,7 +55,7 @@ async fn fake_upstream(mode: Mode, seen: Arc<Seen>) -> u16 {
                         *seen.last_headers.lock().unwrap() = Some(req.headers().clone());
                         let body = req.into_body().collect().await.unwrap().to_bytes();
                         *seen.last_body.lock().unwrap() = body.to_vec();
-                        let usage = "prompt=100,completion=20,total=120,model=test-model,cost_usd=0.00004";
+                        let usage = "prompt=100,completion=20,total=120,model=gpt-oss-120b,cost_usd=0.00004";
                         if matches!(mode, Mode::Reject401 | Mode::Reject401WithNonce | Mode::Reject400WithNonce) {
                             let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(1);
                             let _ = tx.send(Ok(Frame::data(Bytes::from_static(b"{\"error\":{\"code\":\"invalid_api_key\"}}")))).await;
@@ -76,7 +77,7 @@ async fn fake_upstream(mode: Mode, seen: Arc<Seen>) -> u16 {
                                     return;
                                 }
                             }
-                            if matches!(mode, Mode::Stream | Mode::Slow) {
+                            if matches!(mode, Mode::Stream | Mode::Slow | Mode::ConflictingUsage) {
                                 let mut t = http::HeaderMap::new();
                                 t.insert(relay::USAGE_HEADER, usage.parse().unwrap());
                                 let _ = tx.send(Ok(Frame::trailers(t))).await;
@@ -86,8 +87,11 @@ async fn fake_upstream(mode: Mode, seen: Arc<Seen>) -> u16 {
                         res.headers_mut().insert("ehbp-response-nonce", "ab".repeat(32).parse().unwrap());
                         res.headers_mut().insert("content-type", "text/event-stream".parse().unwrap());
                         res.headers_mut().insert("x-upstream-secret", "must-not-leak".parse().unwrap());
-                        if matches!(mode, Mode::Stream | Mode::Slow) {
+                        if matches!(mode, Mode::Stream | Mode::Slow | Mode::ConflictingUsage) {
                             res.headers_mut().insert("trailer", relay::USAGE_HEADER.parse().unwrap());
+                        }
+                        if mode == Mode::ConflictingUsage {
+                            res.headers_mut().insert(relay::USAGE_HEADER, "prompt=1,completion=1,model=other".parse().unwrap());
                         }
                         if mode == Mode::HeaderUsage {
                             res.headers_mut().insert(relay::USAGE_HEADER, usage.parse().unwrap());
@@ -223,6 +227,7 @@ async fn streams_ciphertext_unchanged_and_settles_from_trailer() {
     let h = e.seen.last_headers.lock().unwrap().clone().unwrap();
     assert_eq!(h["authorization"], format!("Bearer {KEY}").as_str());
     assert_eq!(h["x-tinfoil-request-usage-metrics"], "true");
+    assert_eq!(h["x-tinfoil-model"], MODEL);
     assert_eq!(h["x-tinfoil-completion-count"], "1");
     assert_eq!(h["x-tinfoil-max-output-tokens"], "4096");
     assert_eq!(h["ehbp-encapsulated-key"], "0123abcd".repeat(8).as_str());
@@ -287,10 +292,16 @@ async fn duplicate_call_id_returns_receipt_without_second_upstream_request() {
 #[tokio::test]
 async fn insufficient_credit_is_refused_before_upstream() {
     let e = env(Mode::Stream, false, None).await;
+    let mut t = tariff();
+    t.id.push_str("-premium");
+    t.input = 10_000_000;
+    ledger::create_tariff(&e.pool, &t, "fixture", "test").await.unwrap();
+    ledger::activate_tariff(&e.pool, MODEL, Some(&t.id), "test").await.unwrap();
     let res = e.infer(Uuid::new_v4(), CIPHERTEXT, &e.agent).send().await.unwrap();
     assert_eq!(res.status(), 402);
     let v: Value = res.json().await.unwrap();
     assert_eq!(v["error"], "insufficient_credit");
+    assert_eq!(v["minimum"]["pico_usd"], t.hold().unwrap().to_string());
     assert_eq!(v["topup_options_usd_cents"], serde_json::json!([2500, 5000]));
     assert_eq!(e.seen.requests.load(Ordering::SeqCst), 0);
 }
@@ -300,7 +311,7 @@ async fn plaintext_wrong_signer_replay_and_disallowed_host_are_refused() {
     let e = env(Mode::Stream, true, None).await;
     // No EHBP key: plaintext is never relayed.
     let url = format!("{}/v1/relay/v1/chat/completions", e.base);
-    let body: &'static [u8] = b"{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"PLAINTEXT-CANARY-7f3a\"}]}";
+    let body: &'static [u8] = b"{\"model\":\"gpt-oss-120b\",\"messages\":[{\"role\":\"user\",\"content\":\"PLAINTEXT-CANARY-7f3a\"}]}";
     let res = e.http.post(&url).header("authorization", testsign::header(&e.agent, &url, "POST", body, now())).header("x-ambulando-call-id", Uuid::new_v4().to_string())
         .header("x-ambulando-grant-id", e.grant.to_string()).header("x-tinfoil-model", MODEL).header("x-tinfoil-enclave-url", "https://inference.tinfoil.sh").body(body).send().await.unwrap();
     assert_eq!(res.status(), 400, "{}", res.text().await.unwrap());
@@ -522,4 +533,12 @@ async fn signed_trial_allocations_are_test_only_idempotent_and_account_scoped() 
     let projection = ledger::projection(&e.pool, e.payer.account).await.unwrap();
     assert_eq!(projection["trial"]["pico_usd"], "20999946000000");
     assert_eq!(ledger::audit(&e.pool).await.unwrap()["ok"], true);
+}
+
+#[tokio::test]
+async fn conflicting_header_and_trailer_cannot_settle() {
+    let e = env(Mode::ConflictingUsage, true, None).await;
+    let call = Uuid::new_v4();
+    e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(e.wait_state(call, "pending_reconcile").await["reason"], "ambiguous_usage");
 }
