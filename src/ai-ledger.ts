@@ -34,6 +34,8 @@ export class AiLedger {
     return data as T;
   }
 
+  usage(owner: string, before: string | null) { return this.call("POST", "/internal/v1/usage", { owner, before }); }
+  operatorUsage(before: string | null) { return this.call("POST", "/admin/v1/usage", { before }); }
   projection(npub: string) { return this.call("POST", "/internal/v1/accounts/projection", { owner_kind: "person", owner_ref: npub }); }
   ensureAccount(npub: string) { return this.call<{ account_id: string }>("POST", "/internal/v1/accounts", { owner_kind: "person", owner_ref: npub, admin_npubs: [] }); }
   allocate(a: { source_ref: string; account_id: string; kind: "monthly_included" | "purchased" | "trial"; amount_cents: number; period_start?: string; period_end?: string; evidence: Record<string, unknown> }) {

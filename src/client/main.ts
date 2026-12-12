@@ -1,5 +1,6 @@
 import { creditRequest } from "../shared/credit-request.ts";
 import { initCredits, adminCredits } from "./credits.ts";
+import { initUsage } from "./usage.ts";
 import { initAiCredit, initSetup } from "./ai.ts";
 import { canonicalPreset } from "../preset-avatars.ts";
 import { generateSecretKey, getPublicKey } from "applesauce-core/helpers/keys";
@@ -365,6 +366,7 @@ if (profile && accountRoot) {
   })();
   initChiefOfStaff(accountRoot, npub, needsPassword);
   initCredits($("#credits-root")!, sharedCreditRequest, needsPassword);
+  initUsage($("#ai-usage")!, api);
   initAiCredit($("#ai-root")!, api);
 }
 const setupRoot = $("#setup-root");
@@ -494,6 +496,8 @@ async function fileToAvatar(file: File): Promise<string> {
 
 // ---------- Admin ----------
 const adminRoot = $("#admin-root");
+const operatorUsage = $("#operator-usage");
+if (operatorUsage) operatorUsage.parentElement!.addEventListener("toggle", () => initUsage(operatorUsage, api, true), { once: true });
 if (adminRoot) initAdmin(adminRoot);
 
 function initAdmin(root: HTMLElement) {

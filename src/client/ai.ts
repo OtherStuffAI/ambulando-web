@@ -9,7 +9,7 @@ export function initAiCredit(root: HTMLElement, api: Api) {
   const load = async () => {
     try {
       const v = await api("/api/ai/account");
-      if (!v.available) { root.innerHTML = `<h2>Managed AI credit</h2><p class="muted">Managed AI credit is not available yet. Bring-your-own OpenRouter keys and installed agent CLIs need no Ambulando credit.</p>`; return; }
+      if (!v.available) { root.innerHTML = `<h2>Managed AI credit</h2><p class="muted">Online top-ups are unavailable. Bring-your-own OpenRouter keys and installed agent CLIs need no Ambulando credit.</p>`; return; }
       const p = v.projection;
       const testMode = v.mode === "test";
       const options: number[] = p.topup_options_usd_cents ?? [2500, 5000];

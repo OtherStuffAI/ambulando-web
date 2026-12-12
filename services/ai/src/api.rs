@@ -111,6 +111,9 @@ pub fn router(st: Shared) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/tariffs", get(tariffs))
+        .route("/v1/account/usage", get(personal_usage))
+        .route("/internal/v1/usage", post(web_usage))
+        .route("/admin/v1/usage", post(operator_usage))
         .route("/v1/account", get(account))
         .route("/v1/account/entries", get(account_entries))
         .route("/v1/grants", post(create_grant).get(list_grants))
@@ -562,4 +565,60 @@ async fn admin_activate(State(st): State<Shared>, method: Method, uri: Uri, head
 async fn admin_expire(State(st): State<Shared>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Json<Value>> {
     admin(&st, &method, &uri, &headers, b"").await?;
     Ok(Json(json!({"expired_lots": ledger::expire_sweep(&st.pool).await?})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UsagePage {
+    before: Option<i64>,
+    limit: Option<i64>,
+}
+
+async fn customer_report(st: &AppState, owner: &str, page: UsagePage) -> ApiResult<Response> {
+    let limit = page.limit.unwrap_or(25);
+    if !(1..=100).contains(&limit) || page.before.is_some_and(|id| id <= 0) {
+        return Err(LedgerError::BadRequest("Invalid usage page".into()).into());
+    }
+    let report: Value = sqlx::query_scalar(include_str!("customer.sql"))
+        .bind(owner).bind(page.before).bind(limit)
+        .fetch_one(&st.pool).await.map_err(LedgerError::from)?;
+    Ok(([("cache-control","private, no-store")], Json(report)).into_response())
+}
+
+async fn personal_usage(State(st): State<Shared>, method: Method, uri: Uri, headers: HeaderMap, Query(page): Query<UsagePage>) -> ApiResult<Response> {
+    let signer = authenticate(&st, &method, &uri, &headers, b"").await?;
+    customer_report(&st, &signer.npub, page).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebUsage {
+    owner: String,
+    before: Option<String>,
+}
+
+async fn web_usage(State(st): State<Shared>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
+    let signer = authenticate(&st, &method, &uri, &headers, &body).await?;
+    require(&st.config.reporter_npubs, &signer.npub)?;
+    let q: WebUsage = parse_json(&body)?;
+    if !q.owner.starts_with("npub1") || nostr::key::PublicKey::parse(&q.owner).is_err() {
+        return Err(LedgerError::BadRequest("Invalid owner".into()).into());
+    }
+    let before = q.before.map(|v| v.parse()).transpose().map_err(|_| LedgerError::BadRequest("Invalid cursor".into()))?;
+    customer_report(&st, &q.owner, UsagePage { before, limit: None }).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperatorPage {
+    before: Option<Uuid>,
+}
+
+async fn operator_usage(State(st): State<Shared>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
+    let signer = authenticate(&st, &method, &uri, &headers, &body).await?;
+    require(&st.config.reporter_npubs, &signer.npub)?;
+    let page: OperatorPage = parse_json(&body)?;
+    let report: Value = sqlx::query_scalar(include_str!("operator.sql")).bind(page.before)
+        .fetch_one(&st.pool).await.map_err(LedgerError::from)?;
+    Ok(([("cache-control","private, no-store")], Json(report)).into_response())
 }

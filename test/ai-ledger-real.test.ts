@@ -21,6 +21,17 @@ describe.skipIf(!base || !appNsec || !pgPort)("website commerce against the real
     await closeWeb?.();
     await admin?.close();
   });
+  test("NStack store supports signed usage without enabling commerce", async () => {
+    const secret = process.env.AI_FIXTURE_REPORT_NSEC!;
+    const s = await setup({ aiLedger: null, config: { webStore: "nstack", aiReportUrl: base, aiReportSecret: secret } });
+    closeWeb = s.app.close;
+    const report: any = await (await s.admin.get("/api/ai/usage")).json();
+    expect(report.owner).toEqual({ kind: "person", npub: s.adminNpub });
+    expect(report.available).toBe("0");
+    expect((await s.admin.get("/api/admin/ai/usage")).status).toBe(200);
+    await expect(new AiLedger(base!, secret).ensureAccount(s.adminNpub)).rejects.toMatchObject({ status: 403 });
+    await expect(new AiLedger(base!, appNsec!).operatorUsage(null)).rejects.toMatchObject({ status: 403 });
+  });
   test("subscription and top-up allocate once each in the real ledger; replays and redelivery do not", async () => {
     const appSk = decode(appNsec!).data as Uint8Array;
     const ns = newNstack(undefined, appSk);
@@ -35,6 +46,7 @@ describe.skipIf(!base || !appNsec || !pgPort)("website commerce against the real
     await db.sql`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ambulando_web TO web_fixture`;
     await db.sql`REVOKE INSERT, UPDATE, DELETE ON ambulando_web._cutover, ambulando_web._schema_migrations FROM web_fixture`;
     const s = await setup({ shared: ns, aiLedger: ledger, config: {
+      aiReportUrl: base, aiReportSecret: process.env.AI_FIXTURE_REPORT_NSEC,
       webStore: "postgres", webDatabaseUrl: `postgres://web_fixture@127.0.0.1:${pgPort}/web_ai_fixture`,
     } });
     closeWeb = s.app.close;
@@ -103,6 +115,17 @@ describe.skipIf(!base || !appNsec || !pgPort)("website commerce against the real
       WHERE o.kind = 'ai_reversal' AND o.state = 'done'`;
     expect([...reversals]).toEqual([{ amount: "25000000000000" }]);
     expect(await db.query("stripe_events", { where: { state: { eq: "done" } } })).toHaveLength(5);
+
+    const report: any = await (await c.get("/api/ai/usage")).json();
+    expect(report.monthly).toBe("50000000000000");
+    expect(report.available).toBe(report.monthly);
+    expect(report.history.some((row: any) => row.kind === "reversal" && row.delta === "-25000000000000")).toBe(true);
+    expect((await c.get("/api/ai/usage?owner=other")).status).toBe(400);
+    expect((await c.get("/api/admin/ai/usage")).status).toBe(403);
+    expect((await s.anon().get("/api/ai/usage")).status).toBe(401);
+    const operator: any = await (await s.admin.get("/api/admin/ai/usage")).json();
+    expect(operator.customers.some((row: any) => row.owner === npub)).toBe(true);
+    expect(operator.total.retail).toBe("0");
 
     // Directly replaying an allocation with different terms is refused by the real ledger.
     const acct = await ledger.ensureAccount(npub);

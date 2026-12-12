@@ -162,3 +162,14 @@ nav a.nav-user{display:inline-flex;align-items:center;gap:8px}
 #credits-root .stat b,[data-detail] .stat b{font-size:clamp(1.1rem,2vw,1.8rem);overflow-wrap:anywhere}
 #credits-root dd,[data-detail] dd,[data-detail] h3{overflow-wrap:anywhere}
 @media(max-width:680px){.admin-head{flex-wrap:wrap}.tabs{flex-wrap:wrap;border-radius:16px}}
+
+.usage { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; margin-block:1rem }
+.usage-charts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr)); gap:1.5rem; margin-block:1.5rem }
+.usage-scroll { max-height:17rem; overflow:auto }
+.usage-point { display:grid; grid-template-columns:minmax(6rem,1fr) 1fr minmax(6rem,auto); gap:.5rem; align-items:center; padding:.5rem 0; font-size:.85rem }
+.usage-point meter { width:100%; height:1.25rem }
+.usage-point span:last-child { text-align:right }
+.usage small { display:block; opacity:.8 }
+.usage-line { display:flex; gap:.5rem; justify-content:space-between; flex-wrap:wrap; padding:.65rem 0; border-top:1px solid #8884 }
+.usage-customer { margin-block:1.5rem }
+.usage .stat span { text-transform:capitalize }

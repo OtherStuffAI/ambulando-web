@@ -75,6 +75,7 @@ export async function createApp(opts: AppOptions = {}) {
   }
   const courseCredits = new CourseCredits(db, config);
   const credentials = await Credentials.create(db, box).catch(async error => { await pg?.close(); throw error; });
+  const reports = config.aiReportUrl && config.aiReportSecret ? new AiLedger(config.aiReportUrl, config.aiReportSecret) : null;
   const aiLedger = opts.aiLedger !== undefined ? opts.aiLedger : config.aiServiceUrl && config.nstack ? new AiLedger(config.aiServiceUrl, config.nstack.appSecret, config.nstack.fetch) : null;
   const stripeFactory = opts.stripeFactory ?? realStripe;
   const loginAttempts = new Map<string, { n: number; reset: number }>();
@@ -439,6 +440,24 @@ export async function createApp(opts: AppOptions = {}) {
       return json({ user: await userViewFull(user, s.isAdmin), credential: { scheme: "opaque", revision: saved.revision, ksf: saved.ksf } });
     }
 
+    if (m === "GET" && (path === "/api/ai/usage" || path === "/api/admin/ai/usage")) {
+      const operator = path === "/api/admin/ai/usage";
+      const user = operator ? (await requireAdmin(req)).user : await payerFrom(req, url);
+      const before = url.searchParams.get("before");
+      if ([...url.searchParams.keys()].some(k => k !== "before") || url.searchParams.getAll("before").length > 1 ||
+          (before !== null && !(operator ? /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/ : /^[1-9][0-9]{0,18}$/).test(before))) {
+        throw new HttpError(400, "Invalid page", "bad_request");
+      }
+      if (!reports) throw new HttpError(503, "AI reporting unavailable", "unavailable");
+      try {
+        if (operator) return json(await reports.operatorUsage(before));
+        const report = await reports.usage(user.npub, before);
+        if (report.owner?.kind !== "person" || report.owner.npub !== user.npub) throw new Error("Unexpected owner");
+        return json(report);
+      } catch {
+        throw new HttpError(503, "AI reporting unavailable", "unavailable");
+      }
+    }
     if (path === "/api/ai/account" && m === "GET") {
       const u = await payerFrom(req, url);
       return json(await commerce.accountView(payer(u)));

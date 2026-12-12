@@ -162,6 +162,7 @@ export function accountPage(user: PageCtx["user"], authMethod = "password") {
   const presets = PRESET_AVATARS.map((g) => `<button class="preset" type="button" data-preset="${esc(presetAvatar(g))}" aria-label="Preset avatar ${esc(g)}"><img src="${esc(presetAvatar(g))}" alt="" width="44" height="44"></button>`).join("");
   return `<section class="wrap section" id="account-root" data-npub="${esc(user.npub)}" data-auth-method="${esc(authMethod)}"><p class="eyebrow">Your account</p><h1>Hello${user.displayName ? ", " + esc(user.displayName) : ""}</h1>
 <div id="ai-root" class="card" aria-live="polite"><h2>Managed AI credit</h2><p class="muted">Loading…</p></div>
+<div id="ai-usage" class="card" aria-live="polite"></div>
 <div id="credits-root" class="card" aria-live="polite"></div>
 <div class="two">
 <div class="card form"><h2>Profile</h2><div class="profile-head">${avatar}<p class="muted small" id="profile-sync">Your name and picture sync with your Nostr profile (kind 0).</p></div>
@@ -206,7 +207,7 @@ export function setupPage(attemptId: string, returnTo: string) {
 
 export function adminPage(user: PageCtx["user"]) {
   if (!user?.isAdmin) return `<section class="wrap section narrow"><div class="card form"><p class="eyebrow">Admin</p><h1>Admin sign in</h1><p>Sign in with your Nostr key to continue.${user ? " You are signed in, but not as an admin npub." : ""}</p><button class="btn btn-primary" type="button" data-nostr-login>Sign in with Nostr extension</button><div class="form-error" id="nostr-error" role="alert" hidden></div></div></section>`;
-  return `<section class="wrap section" id="admin-identity" data-npub="${esc(user.npub)}" data-auth-method="nostr"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Account and cohort admin</h1><p>New Onboarding Cohort offer: US$200 for training and event access, separate from Cloud. Existing enrolments and financial records retain their terms. Cloud subscriptions, monthly allowances and workspace provisioning are unavailable.</p></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="balances" role="tab">Account balances</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><div id="admin-root" aria-live="polite">Loading…</div></section>`;
+  return `<section class="wrap section" id="admin-identity" data-npub="${esc(user.npub)}" data-auth-method="nostr"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Account and cohort admin</h1><p>New Onboarding Cohort offer: US$200 for training and event access, separate from Cloud. Existing enrolments and financial records retain their terms. Cloud subscriptions, monthly allowances and workspace provisioning are unavailable.</p></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="balances" role="tab">Account balances</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><details class="card"><summary>AI Usage &amp; Billing · All customers</summary><div id="operator-usage" aria-live="polite"></div></details><div id="admin-root" aria-live="polite">Loading…</div></section>`;
 }
 
 export function notFoundPage() {

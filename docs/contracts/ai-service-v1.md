@@ -46,8 +46,9 @@ Every authenticated request carries `Authorization: Nostr <base64(event)>`, a NI
 | --- | --- | --- |
 | Agent host | agent Nostr key in native host custody | `/v1/relay/*`, `GET /v1/calls/:id`, `GET /v1/agent/status` |
 | Payer (human) | human key (client vault) | `/v1/account*`, `/v1/grants*`, `GET /v1/calls*` for own account |
-| ambulando-web | registered website app key (`ALLOCATOR_NPUBS`) | `/internal/v1/*` |
-| Administrator | `ADMIN_NPUBS` | `/admin/v1/*` |
+| ambulando-web | registered website app key (`ALLOCATOR_NPUBS`) | `/internal/v1/*` except usage |
+| Administrator | `ADMIN_NPUBS` | `/admin/v1/*` except usage |
+| Web reporting server | dedicated `REPORTER_NPUBS` | POST `/internal/v1/usage` and `/admin/v1/usage` only |
 
 The Tinfoil SDK inside the worker sends `Authorization: Bearer <anything>` to the native bridge. The native host removes it, verifies the outbound URL is this service's relay, and signs NIP-98 itself. The worker never holds the agent key. The signing helper only signs requests to the configured relay origin and fixed route set.
 
@@ -220,3 +221,38 @@ Separate CapRover app (`services/ai/captain-definition`), port 80, `GET /health`
 - The relay sees identity, timing, sizes and billing metadata.
 - A modified client can send other content shapes; admission does not depend on inspecting bodies.
 - The [model hold](../../services/ai/README.md#model-holds) covers one bounded generation. Encrypted built-in tool loops, provider enforcement failures and unpriced fees can exceed it.
+
+## Read-only AI Usage & Billing
+
+Sign GET `/v1/account/usage?limit=25` with a fresh personal NIP-98 event for the exact URL. Append `&before=<next_before>` for older history. The optional limit is 1–100. Reject a page unless `owner.kind` is person and `owner.npub` matches the current personal signer. No owner selector is accepted. An unknown signer with a valid signature gets an empty report without account creation. Authentication still records replay protection.
+
+Example response with a one-dollar purchase and one charge
+
+```json
+{
+  "owner":{"kind":"person","npub":"npub1…"},
+  "available":"999946000000","held":"0","monthly":"0","purchased":"999946000000",
+  "trial":"0","adopted":"0","debt":"0",
+  "daily":[{"key":"2026-12-12","spend":"54000000","tokens":120}],
+  "monthly_spend":[{"key":"2026-12","spend":"54000000","tokens":120}],
+  "agents":[{"key":"npub1…","spend":"54000000","tokens":120}],
+  "models":[{"key":"gpt-oss-120b","spend":"54000000","tokens":120}],
+  "history":[
+    {"id":"4","at":"2026-12-12T12:00:00.000000Z","kind":"charge","delta":"-54000000","agent":"npub1…","model":"gpt-oss-120b","tokens":120},
+    {"id":"1","at":"2026-12-12T11:00:00.000000Z","kind":"allocation","delta":"1000000000000","agent":null,"model":null,"tokens":null}
+  ],
+  "next_before":null
+}
+```
+
+Money is a signed decimal integer string in pico-USD. Available equals unexpired monthly, purchased, trial and adopted balances less holds and debt. A charge combines lot debits and new call debt. Holds affect availability only. Other entries show net lot movement less debt movement. Breakdown totals cover settled calls by UTC settlement date, excluding adjustments. Tokens count prompt plus completion once and are null if incomplete. History descends by ledger ID. Null cursor ends pagination. Each request takes a new database snapshot and repeats all-time aggregates, so never add totals across pages. Large ledgers may need aggregate indexes or rollups after load testing.
+
+### Web binding and release checks
+
+1. Provision a dedicated server-only Nostr signing pair. On the AI service set `REPORTER_NPUBS` to its public npub (comma-separated during rotation). Keep it separate from allocator, administrator and NStack credentials. The service refuses overlap with its write roles. This signer can read all customer reports, so restrict it to the trusted Web backend.
+2. Build the AI app from `services/ai` with `AMBULANDO_AI_BUILD` identifying the revision. Keep the existing ledger database, payment mode and public origin. Preserve Authorization, raw query strings and request bodies at the HTTPS proxy. Forward GET `/v1/account/usage` and allow the Web backend to reach both signed POST routes. No new migration. Follow existing relay drain and restart procedures because startup handles interrupted calls.
+3. Set Web `AI_REPORT_URL` to that exact AI `PUBLIC_BASE_URL` origin and inject the matching `AI_REPORT_NSEC` through the server secret store. Confirm Web `ADMIN_NPUBS` contains only intended human admins. Preserve the current Web store, existing NStack bindings and payment settings. Reporting works independently of commerce and `AI_SERVICE_URL`.
+4. Verify both health builds. Web GET `/api/ai/usage` derives the personal owner from the verified session or payer signature and signs POST `/internal/v1/usage` with {owner, before}. Web GET `/api/admin/ai/usage` requires a Nostr admin session and signs POST `/admin/v1/usage` with {before}. Cursors are strings or null. Admin pages contain 25 accounts ordered by descending UUID, plus global totals. Compare two existing owners and a denied non-admin. Compare native and Web balances at the same activity point. Use read-only checks without generating spend.
+5. Admin reporting compares settled ledger debits with call charges. Wholesale sums recorded Tinfoil usage cost signals and margin subtracts that estimate from retail. Any missing or unsupported signal makes both unavailable for that group. Pending, write-off, mismatch and missing-cost counts flag investigation needs. This is not invoice reconciliation. No provider credit management is included.
+
+Run `bash services/ai/scripts/test-with-postgres.sh --locked`, `bash services/ai/scripts/website-integration.sh`, `bun test ./test/browser-ai.test.ts ./test/app.test.ts` and `bun run build` locally with PostgreSQL tools and Chrome.

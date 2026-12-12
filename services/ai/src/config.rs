@@ -13,6 +13,7 @@ pub struct Config {
     pub upstream_suffix: String,
     pub router_host_ttl: Duration,
     pub allocator_npubs: Vec<String>,
+    pub reporter_npubs: Vec<String>,
     pub admin_npubs: Vec<String>,
     /// "test" or "live": allocations must carry matching payment evidence.
     pub payment_mode: String,
@@ -53,6 +54,12 @@ impl Config {
             }
             Ok(v)
         };
+        let reporters = validate_npubs("REPORTER_NPUBS")?;
+        let admins = validate_npubs("ADMIN_NPUBS")?;
+        let allocators = validate_npubs("ALLOCATOR_NPUBS")?;
+        if reporters.iter().any(|n| admins.contains(n) || allocators.contains(n)) {
+            return Err("Reporting keys must be separate from administrator and allocator keys".into());
+        }
         Ok(Config {
             database_url: req("DATABASE_URL")?,
             public_base_url,
@@ -62,8 +69,9 @@ impl Config {
             atc_host: std::env::var("TINFOIL_ATC_HOST").unwrap_or_else(|_| "atc.tinfoil.sh".into()),
             upstream_suffix: std::env::var("TINFOIL_UPSTREAM_SUFFIX").unwrap_or_else(|_| ".tinfoil.sh".into()),
             router_host_ttl: Duration::from_secs(num("ROUTER_HOST_TTL_SECS", 3600)?),
-            allocator_npubs: validate_npubs("ALLOCATOR_NPUBS")?,
-            admin_npubs: validate_npubs("ADMIN_NPUBS")?,
+            allocator_npubs: allocators,
+            reporter_npubs: reporters,
+            admin_npubs: admins,
             payment_mode,
             max_request_bytes: num("MAX_REQUEST_BYTES", 8 * 1024 * 1024)?,
             drain_timeout: Duration::from_secs(num("DRAIN_TIMEOUT_SECS", 120)?),

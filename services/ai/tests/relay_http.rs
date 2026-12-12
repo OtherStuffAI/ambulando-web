@@ -153,6 +153,7 @@ async fn configured_env(mode: Mode, fund: bool, upstream_port: Option<u16>, paym
         atc_host: String::new(),
         upstream_suffix: ".tinfoil.sh".into(),
         router_host_ttl: Duration::from_secs(60),
+        reporter_npubs: allocator_npubs.clone(),
         allocator_npubs,
         admin_npubs: vec![],
         payment_mode: payment_mode.into(),
@@ -541,4 +542,62 @@ async fn conflicting_header_and_trailer_cannot_settle() {
     let call = Uuid::new_v4();
     e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap().bytes().await.unwrap();
     assert_eq!(e.wait_state(call, "pending_reconcile").await["reason"], "ambiguous_usage");
+}
+
+#[tokio::test]
+async fn reports_isolate_owners_and_reconcile_settlements() {
+    let web = nostr::key::Keys::generate();
+    let e = configured_env(Mode::Stream, true, None, "test", vec![npub(&web)]).await;
+    let other = payer(&e.pool).await;
+    purchased(&e.pool, other.account, 5000, "private-source").await;
+    let call = Uuid::new_v4();
+    e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap().bytes().await.unwrap();
+    e.wait_state(call, "settled").await;
+    let get = |key: &nostr::key::Keys, query: &str| {
+        let url = format!("{}/v1/account/usage?{query}", e.base);
+        e.http.get(&url).header("authorization", testsign::header(key, &url, "GET", b"", now())).send()
+    };
+    let first = get(&e.payer.keys,"limit=1").await.unwrap();
+    assert_eq!(first.status(),200);
+    assert_eq!(first.headers()["cache-control"],"private, no-store");
+    let r: Value = first.json().await.unwrap();
+    assert_eq!(r["owner"]["npub"],e.payer.npub);
+    assert_eq!(r["available"],"24999946000000");
+    assert_eq!(r["history"][0]["delta"],"-54000000");
+    for k in ["daily","monthly_spend","agents","models"] {
+        assert_eq!(r[k][0]["spend"],"54000000");
+        assert_eq!(r[k][0]["tokens"],120);
+    }
+    for field in ["cost","wholesale","margin","memo","evidence","usage_raw","private-source"] {
+        assert!(!r.to_string().contains(field));
+    }
+    let next: Value = get(&e.payer.keys,&format!("before={}",r["next_before"].as_str().unwrap())).await.unwrap().json().await.unwrap();
+    assert_eq!(next["history"][0]["kind"],"allocation");
+    assert!(next["next_before"].is_null());
+    let isolated: Value = get(&other.keys,"limit=2").await.unwrap().json().await.unwrap();
+    assert_eq!(isolated["available"],"50000000000000");
+    assert_eq!(isolated["agents"],serde_json::json!([]));
+    let empty: Value = get(&e.agent,"limit=1").await.unwrap().json().await.unwrap();
+    assert_eq!(empty["owner"]["npub"],npub(&e.agent));
+    assert_eq!(empty["available"],"0");
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM billing_accounts").fetch_one(&e.pool).await.unwrap(),2);
+    assert_eq!(get(&other.keys,"limit=101").await.unwrap().status(),400);
+    assert_eq!(get(&other.keys,"account_id=1").await.unwrap().status(),400);
+    let report = |key: &nostr::key::Keys| {
+        let url = format!("{}/admin/v1/usage",e.base);
+        e.http.post(&url).header("authorization", testsign::header(key,&url,"POST",b"{}",now())).body("{}").send()
+    };
+    assert_eq!(report(&other.keys).await.unwrap().status(),403);
+    let admin: Value = report(&web).await.unwrap().json().await.unwrap();
+    assert_eq!(admin["total"]["retail"],"54000000");
+    assert_eq!(admin["total"]["wholesale"],"40000000");
+    assert_eq!(admin["total"]["margin"],"14000000");
+    assert_eq!(admin["total"]["mismatches"],0);
+    sqlx::query("UPDATE calls SET usage=NULL,charge=1 WHERE id=$1").bind(call).execute(&e.pool).await.unwrap();
+    let gap: Value = report(&web).await.unwrap().json().await.unwrap();
+    assert_eq!(gap["total"]["missing"],1);
+    assert_eq!(gap["total"]["mismatches"],1);
+    assert!(gap["total"]["margin"].is_null());
+    let missing: Value = get(&e.payer.keys,"limit=2").await.unwrap().json().await.unwrap();
+    assert!(missing["daily"][0]["tokens"].is_null());
 }

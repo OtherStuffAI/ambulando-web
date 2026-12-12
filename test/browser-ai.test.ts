@@ -62,3 +62,49 @@ test("managed AI credit: separate from NStack hosting, verified top-up, Cloud se
     expect(passwordsOnWire).toEqual([]);
   } finally { await context.close(); await server.stop(true); }
 }, 60000);
+
+test("usage renders exact amounts, older entries and incomplete operator costs", async () => {
+  const s = await setup();
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: s.app.fetch });
+  const context = await browser.newContext({ viewport: { width: 390, height: 830 } });
+  try {
+    const [name, value] = s.admin.cookie.split("=");
+    await context.addCookies([{ name, value, url: server.url.origin }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(9000);
+    const point = { key: "2026-12-12", spend: "1", tokens: 12 };
+    await page.route("**/api/ai/usage*", route => {
+      const older = route.request().url().includes("before=45");
+      return route.fulfill({ json: {
+        owner: { kind: "person", npub: s.adminNpub },
+        available: "9007199254740993", held: "0", monthly: "0", purchased: "9007199254740993",
+        trial: "0", adopted: "0", debt: "0", daily: [point], monthly_spend: [point], agents: [point], models: [point],
+        history: [{ at: "2026-12-12T12:00:00Z", kind: older ? "adjustment" : "charge", delta: "-1", agent: "<i>test</i>", model: "Model", tokens: 12 }],
+        next_before: older ? null : "45",
+      } });
+    });
+    await page.goto(server.url.origin + "/account");
+    const usage = page.locator("#ai-usage");
+    await usage.getByText("Older entries").click();
+    await usage.getByText("adjustment", { exact: true }).waitFor();
+    expect(await usage.textContent()).toContain("$9007.199254740993");
+    expect(await usage.textContent()).toContain("−$0.000000000001");
+    expect(await usage.locator("i").count()).toBe(0);
+    expect(await usage.locator("meter").count()).toBe(4);
+    await page.route("**/api/ai/usage*", route => route.fulfill({ json: { owner: { kind: "person", npub: "other" } } }));
+    await page.reload();
+    await usage.getByText(/Account changed/).waitFor();
+    expect(await usage.locator("meter").count()).toBe(0);
+    const total = { retail: "1", wholesale: null, margin: null, pending: 1, missing: 1, written_off: 0, mismatches: 0 };
+    await page.route("**/api/admin/ai/usage", route => route.fulfill({ json: { total, customers: [{ ...total, kind: "person", owner: "Customer A" }] } }));
+    await page.goto(server.url.origin + "/admin");
+    await page.locator("summary").filter({ hasText: "All customers" }).click();
+    const admin = page.locator("#operator-usage");
+    await admin.getByText("person · Customer A").waitFor();
+    expect(await admin.textContent()).toContain("Est. margin · Unavailable");
+  } finally {
+    await context.close();
+    server.stop(true);
+    await s.app.close();
+  }
+}, 40000);
