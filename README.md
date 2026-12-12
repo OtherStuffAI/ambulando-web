@@ -1,6 +1,6 @@
 # Ambulando web
 
-The Ambulando marketing and account website runs as a Bun service backed by its own NStack app namespace. It is separate from the collaboration web client.
+The Ambulando marketing and account website runs as a Bun service. After the commercial migration it uses the same PostgreSQL database as Ambulando AI, with a separate website schema. It is separate from the collaboration web client.
 
 ## Build and deployment
 
@@ -27,20 +27,27 @@ The website presents these terms with unavailable Cloud and Overflow purchase co
 - Env: `AI_SERVICE_URL` (AI service origin; its `ALLOCATOR_NPUBS` must list this website's app npub), `COMMERCE_LIVE_ENABLED`, `LEGACY_PASSWORD_LOGIN` (default on, pending decision), `LEGACY_PASSWORD_SIGNUP` (default off).
 - Real cross-service test: `services/ai/scripts/website-integration.sh` (disposable PostgreSQL + actual `ambulando-ai` binary; synthetic keys; removed on exit).
 
-## Training signup app (Bun + NStack + Applesauce)
+## Commercial storage and signup
 
-All site data (users, sessions, cohorts, enrolments, seats, Stripe events, settings) lives in this site's own **NStack app namespace** (`https://nstack.otherstuff.ai`, generic app-signed relational API). The app owns its schema (`src/schema.ts`, checksummed append-only migrations) and business rules; NStack owns isolation and authority. There is no local database and no durable local file.
+The website stores users, credentials, sessions, enrolments, seats, subscriptions, checkout and Stripe receipts in the `ambulando_web` schema. The Rust AI service remains the only writer of managed AI balances and usage history. The website calls its signed API using stable payment references. NStack still owns shared workspaces, hosted storage and collaboration records.
+
+Follow [the commercial migration runbook](docs/commerce-migration.md) before changing the active store. Deployment alone does not copy data.
+
+- `AMBULANDO_WEB_MAINTENANCE=true` starts only a maintenance responder. Health reports `maintenance`. Every other route including Stripe webhooks returns HTTP 503. Drain previous containers before copying data.
+- `AMBULANDO_WEB_STORE=postgres` requires `AMBULANDO_WEB_DATABASE_URL` for a restricted website role in the AI database. Startup checks the migration checksums, source app and owner binding, and the ability to unlock OPAQUE and Stripe settings. It never switches to NStack on database failure. Health reports `store: postgres` and checks the reconciliation marker.
+- `AMBULANDO_WEB_STORE=nstack` selects the legacy namespace. Existing installations with neither setting nor database URL retain this behavior until cutover. Never point traffic back to stale records after new writes.
+- For integration tests set `PG_BIN` to the directory containing `initdb` and `pg_ctl`, or put them on PATH. Tests create and remove a temporary PostgreSQL cluster.
 
 - Run: `bun install && bun src/server.ts` (PORT, default 3000). Tests: `bun test ./test`.
-- Required env: `NSTACK_APP_NSEC` (the app's signing key; server-side only, never sent to browsers), `APP_SECRET_KEY` (passphrase that seals Stripe secrets at rest in NStack; losing it makes saved Stripe keys unreadable, so back it up), `NSTACK_OWNER_NPUB` (defaults to Pete's npub), `NSTACK_URL` (defaults to `https://nstack.otherstuff.ai`), optional `NSTACK_APP_NPUB` (asserted against the key), `NSTACK_APP_SLUG`.
+- Required env: `NSTACK_APP_NSEC` (the app's signing key; server-side only, never sent to browsers), `APP_SECRET_KEY` (passphrase that seals Stripe secrets and OPAQUE setup at rest; losing it makes saved Stripe keys unreadable, so back it up), `NSTACK_OWNER_NPUB` (defaults to Pete's npub), `NSTACK_URL` (defaults to `https://nstack.otherstuff.ai`), optional `NSTACK_APP_NPUB` (asserted against the key), `NSTACK_APP_SLUG`.
 - Other env: `ADMIN_NPUBS` (comma-separated, defaults to Pete's npub), `NOSTR_RELAYS` (relays the browser uses for kind 0 profile sync), `BASE_URL` (public origin for Stripe return URLs), `PORT`.
-- On start the app idempotently provisions its namespace and applies migrations. The app npub must already be registered (enabled) as a workspace app for the owner on NStack.
+- In legacy mode the app idempotently provisions its namespace and applies migrations. The app npub must already be registered (enabled) as a workspace app for the owner on NStack.
 - Admin: sign in at `/admin` with a NIP-07 extension using an npub in `ADMIN_NPUBS`; set Stripe keys, create cohorts, view signups.
 - Stripe webhook (optional, recommended): `POST /api/stripe/webhook` with `checkout.session.completed`. Payments are also confirmed when the buyer returns from Stripe Checkout.
 
 ### Correctness under concurrency
 
-NStack's generic API offers single-row operations, so invariants are encoded as unique indexes and compare-and-set updates rather than read-then-write:
+PostgreSQL serializes seat changes by cohort, checkout creation by user and payment processing by operation ID. Payment receipts persist before remote work. A crash after allocation can be retried against the same AI ledger source reference. The two services commit independently. Both storage modes use unique indexes and conditional updates.
 
 - **Capacity**: each seat is a row with id `<cohort>:<n>`; one insert wins a seat, and a lapsed reservation is taken over with a conditional update on its current holder. Concurrent signups can never oversell. A payment that completes after its reservation lapsed is honoured (paid seats may exceed capacity rather than lose a payer's seat).
 - **Accounts**: unique indexes on npub, pubkey and lower-cased username decide concurrent signups; a signup that cannot get a seat removes the account it just created.

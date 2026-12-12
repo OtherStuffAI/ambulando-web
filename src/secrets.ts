@@ -1,7 +1,7 @@
 import { toBase64, fromBase64 } from "./shared/backup.ts";
 
 /**
- * AES-256-GCM envelope for server-side secrets (Stripe keys) stored in NStack.
+ * AES-256-GCM envelope for server-side secrets (Stripe keys) stored in website settings.
  * The key comes from APP_SECRET_KEY (SHA-256 of the passphrase). It is never written to disk:
  * the container filesystem is ephemeral, and a key file would be lost with it.
  */
@@ -9,7 +9,7 @@ export class SecretBox {
   private constructor(private key: CryptoKey) {}
 
   static async create(opts: { secretKey?: string }): Promise<SecretBox> {
-    if (!opts.secretKey) throw new Error("APP_SECRET_KEY is required: it seals Stripe secrets stored in NStack");
+    if (!opts.secretKey) throw new Error("APP_SECRET_KEY is required: it seals Stripe secrets stored in website settings");
     const raw = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(opts.secretKey)));
     const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
     return new SecretBox(key);

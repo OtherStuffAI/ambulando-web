@@ -1,6 +1,7 @@
+import { atomic, type WebDb } from "./web-db.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { AiLedger } from "./ai-ledger.ts";
-import type { NstackDb, Row } from "./nstack.ts";
+import type { Row } from "./nstack.ts";
 import { num } from "./schema.ts";
 import type { CheckoutSession, StripeClient, StripeInvoice } from "./stripe.ts";
 
@@ -29,12 +30,12 @@ export const nstackSubscriptionGap: WorkspaceProvisioner = {
 const subscriptionOf = (inv: any): string | null => inv.subscription ?? inv.parent?.subscription_details?.subscription ?? null;
 
 /**
- * Managed-AI commerce for the website. NStack app-db holds attempts, subscriptions, top-ups and per-operation
+ * Managed-AI commerce for the website. The configured store holds attempts, subscriptions, top-ups and per-operation
  * receipts; the Rust AI ledger holds money. Every provider object is re-retrieved from Stripe before it counts, and
  * each allocation is a separately idempotent operation keyed by the provider object.
  */
 export class Commerce {
-  constructor(private db: NstackDb, private ledger: AiLedger | null, private mode: () => Promise<"test" | "live" | null>, private liveEnabled: boolean, private provisioner: WorkspaceProvisioner = nstackSubscriptionGap) {}
+  constructor(private db: WebDb, private ledger: AiLedger | null, private mode: () => Promise<"test" | "live" | null>, private liveEnabled: boolean, private provisioner: WorkspaceProvisioner = nstackSubscriptionGap) {}
 
   private async ready(stripe: StripeClient | null) {
     if (!this.ledger) throw new CommerceError(503, "Managed AI credit is not configured yet.", "ai_service_unavailable");
@@ -48,11 +49,14 @@ export class Commerce {
 
   async startCloud(user: Payer, stripe: StripeClient | null, origin: string, returnTo: "web" | "app") {
     const { stripe: s } = await this.ready(stripe);
-    const active = (await this.db.query("subscriptions", { where: { user_id: { eq: String(user.id) } }, limit: 50 })).find((r) => ["active", "trialing", "past_due", "incomplete"].includes(r.status));
-    if (active) throw new CommerceError(409, "You already have a Cloud subscription.", "subscription_exists");
-    const open = (await this.db.query("setup_attempts", { where: { user_id: { eq: String(user.id) } }, limit: 50 })).find((r) => ["created", "checkout_open"].includes(r.state));
-    const now = Date.now();
-    const attempt = open ?? await this.db.insert("setup_attempts", randomUUID(), { user_id: String(user.id), npub: user.npub, kind: "cloud", state: "created", checkout_key: randomUUID(), created_at: now, updated_at: now });
+    const attempt = await atomic(this.db, `setup:${user.id}`, async db => {
+      const user_id = { eq: String(user.id) };
+      const [active] = await db.query("subscriptions", { where: { user_id, status: { in: ["active", "trialing", "past_due", "incomplete"] } }, limit: 1 });
+      if (active) throw new CommerceError(409, "You already have a Cloud subscription.", "subscription_exists");
+      const [open] = await db.query("setup_attempts", { where: { user_id, state: { in: ["created", "checkout_open"] } }, limit: 1 });
+      const now = Date.now();
+      return open ?? await db.insert("setup_attempts", randomUUID(), { user_id: String(user.id), npub: user.npub, kind: "cloud", state: "created", checkout_key: randomUUID(), created_at: now, updated_at: now });
+    });
     if (!attempt) throw new CommerceError(409, "Setup changed concurrently. Please retry.");
     const id = attempt.id as string;
     let cs: CheckoutSession | null = attempt.checkout_session_id ? await s.retrieveCheckoutSession(attempt.checkout_session_id) : null;
@@ -88,9 +92,15 @@ export class Commerce {
     const sub = await s.retrieveSubscription!(cs.subscription!);
     if (sub.metadata?.ambulando_setup_attempt && sub.metadata.ambulando_setup_attempt !== a.id) throw new CommerceError(409, "Subscription belongs to another setup.");
     const now = Date.now();
-    await this.db.insert("subscriptions", sub.id, { user_id: a.user_id, npub: a.npub, attempt_id: a.id, customer_id: sub.customer ?? null, status: sub.status, current_period_end: (sub.current_period_end ?? 0) * 1000, created_at: now, updated_at: now });
-    await this.db.update("subscriptions", sub.id, { status: sub.status, updated_at: now });
-    await this.db.update("setup_attempts", a.id, { subscription_id: sub.id, customer_id: sub.customer ?? null, state: a.state === "checkout_open" || a.state === "created" ? "paid_pending" : a.state, updated_at: now });
+    await atomic(this.db, `setup:${a.user_id}`, async db => {
+      await db.insert("subscriptions", sub.id, { user_id: a.user_id, npub: a.npub, attempt_id: a.id, customer_id: sub.customer ?? null, status: sub.status, current_period_end: (sub.current_period_end ?? 0) * 1000, created_at: now, updated_at: now });
+      const bound = await db.get("subscriptions", sub.id);
+      if (!bound || bound.user_id !== a.user_id || bound.npub !== a.npub || bound.attempt_id !== a.id) throw new CommerceError(409, "Subscription binding mismatch.");
+      const latest = await db.get("setup_attempts", a.id);
+      if (!latest || latest.subscription_id && latest.subscription_id !== sub.id) throw new CommerceError(409, "Setup binding mismatch.");
+      await db.update("subscriptions", sub.id, { status: sub.status, updated_at: now });
+      await db.update("setup_attempts", a.id, { subscription_id: sub.id, customer_id: sub.customer ?? null, state: latest.state === "checkout_open" || latest.state === "created" ? "paid_pending" : latest.state, updated_at: now });
+    });
     if (sub.latest_invoice) await this.processInvoice(sub.latest_invoice, s);
   }
 
@@ -132,19 +142,25 @@ export class Commerce {
   private async runOp(id: string, kind: string, owner: Row, sourceRef: string, params: Record<string, unknown>, fn: () => Promise<any>): Promise<Row> {
     const now = Date.now();
     await this.db.insert("payment_ops", id, { kind, user_id: owner.user_id, npub: owner.npub, source_ref: sourceRef, state: "pending", attempts: 0, params_json: JSON.stringify(params), created_at: now, updated_at: now });
-    const row = (await this.db.get("payment_ops", id))!;
-    if (row.state === "done") return { ...row, result: row.result_json ? JSON.parse(row.result_json) : null };
-    const attempts = num(row.attempts) + 1;
-    try {
-      const result = await fn();
-      await this.db.update("payment_ops", id, { state: "done", attempts, result_json: JSON.stringify(result), last_error: null, updated_at: Date.now() });
+    // Commit the receipt before contacting the remote service. A lost response is
+    // retried with the same ledger source_ref, even after a process crash.
+    return atomic(this.db, `payment:${id}`, async db => {
+      const row = (await db.get("payment_ops", id))!;
+      if (row.kind !== kind || row.source_ref !== sourceRef || row.npub !== owner.npub || row.user_id !== owner.user_id) throw new CommerceError(409, "Operation binding mismatch.");
+      if (row.state === "done") return { ...row, result: row.result_json ? JSON.parse(row.result_json) : null };
+      const attempts = num(row.attempts) + 1;
+      let result;
+      try {
+        result = await fn();
+      } catch (e: any) {
+        const state = e.blocked ? "blocked" : "failed";
+        const last_error = e.blocked ? `${e.blocked}: ${e.message}` : String(e.message ?? e).slice(0, 500);
+        await db.update("payment_ops", id, { state, attempts, last_error, updated_at: Date.now() }, { state: { neq: "done" } });
+        return { ...row, state, last_error };
+      }
+      await db.update("payment_ops", id, { state: "done", attempts, result_json: JSON.stringify(result), last_error: null, updated_at: Date.now() });
       return { ...row, state: "done", result };
-    } catch (e: any) {
-      const state = e.blocked ? "blocked" : "failed";
-      const last_error = e.blocked ? `${e.blocked}: ${e.message}` : String(e.message ?? e).slice(0, 500);
-      await this.db.update("payment_ops", id, { state, attempts, last_error, updated_at: Date.now() });
-      return { ...row, state, last_error };
-    }
+    });
   }
 
   async attemptView(id: string) {
@@ -206,7 +222,7 @@ export class Commerce {
           const acct = await this.ledger!.ensureAccount(t.npub);
           return this.ledger!.allocate({ source_ref: `stripe:checkout:${cs.id}:ai`, account_id: acct.account_id, kind: "purchased", amount_cents: num(t.amount_cents), evidence });
         });
-        await this.db.update("topups", id, { state: op.state === "done" ? "credited" : "paid_pending", updated_at: Date.now() });
+        await this.db.update("topups", id, { state: op.state === "done" ? "credited" : "paid_pending", updated_at: Date.now() }, { state: { neq: "credited" } });
       } else if (cs.status === "expired") await this.db.update("topups", id, { state: "expired", updated_at: Date.now() }, { state: { neq: "credited" } });
     }
     const row = (await this.db.get("topups", id))!;

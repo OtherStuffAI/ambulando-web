@@ -85,6 +85,7 @@ export class NstackDb {
     return payload as T;
   }
 
+  get ownerNpub() { return this.cfg.ownerNpub; }
   descriptor() { return this.call("GET", "/descriptor"); }
   provision() { return this.call("POST", "/provision", { app_slug: this.cfg.appSlug ?? "ambulando_web" }); }
   migrations() { return this.call<{ migrations: { version: string; checksum: string }[] }>("GET", "/migrations"); }

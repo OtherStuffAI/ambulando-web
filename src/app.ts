@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { decodePointer, npubEncode, verifyEvent } from "applesauce-core/helpers";
 import { type Config, loadConfig, npubToHex } from "./config.ts";
 import { NstackDb, NstackError } from "./nstack.ts";
+import { PostgresDb } from "./postgres.ts";
 import { ensureSchema } from "./schema.ts";
 import { Store, type User, type Cohort, type CohortFields } from "./store.ts";
 import { SEED_COHORT } from "./seed.ts";
@@ -61,12 +62,19 @@ export async function createApp(opts: AppOptions = {}) {
     if (!config.nstack) throw new Error("NStack is not configured: set NSTACK_URL, NSTACK_OWNER_NPUB, NSTACK_APP_NPUB and NSTACK_APP_NSEC");
     nstack = new NstackDb(config.nstack);
   }
-  const store = new Store(nstack);
-  if (config.nstack?.ensureSchema !== false) await ensureSchema(nstack);
-  await store.seedIfEmpty(SEED_COHORT);
-  const courseCredits = new CourseCredits(nstack, config);
+  const { appNpub, ownerNpub } = nstack;
   const box = await SecretBox.create({ secretKey: config.secretKey });
-  const credentials = await Credentials.create(nstack, box);
+  const pg = config.webStore === "postgres" ? new PostgresDb(config.webDatabaseUrl!, nstack.appNpub) : null;
+  const db = pg ?? nstack;
+  const store = new Store(db);
+  if (pg) {
+    try { await pg.assertReady(appNpub, ownerNpub); } catch (err) { await pg.close(); throw err; }
+  } else {
+    if (config.nstack?.ensureSchema !== false) await ensureSchema(nstack);
+    await store.seedIfEmpty(SEED_COHORT);
+  }
+  const courseCredits = new CourseCredits(db, config);
+  const credentials = await Credentials.create(db, box).catch(async error => { await pg?.close(); throw error; });
   const aiLedger = opts.aiLedger !== undefined ? opts.aiLedger : config.aiServiceUrl && config.nstack ? new AiLedger(config.aiServiceUrl, config.nstack.appSecret, config.nstack.fetch) : null;
   const stripeFactory = opts.stripeFactory ?? realStripe;
   const loginAttempts = new Map<string, { n: number; reset: number }>();
@@ -82,6 +90,15 @@ export async function createApp(opts: AppOptions = {}) {
     const wh = await getSecret("stripe_webhook");
     const pk = await getSetting("stripe_publishable");
     return { sk, wh, pk };
+  }
+  if (pg) {
+    try {
+      credentials.serverPublicKey();
+      await stripeSettings();
+    } catch {
+      await pg.close();
+      throw new Error("Unable to unlock migrated credentials or Stripe settings");
+    }
   }
   async function stripeView() {
     const { sk, wh, pk } = await stripeSettings();
@@ -100,7 +117,7 @@ export async function createApp(opts: AppOptions = {}) {
     return sk ? stripeFactory(sk) : null;
   }
 
-  const commerce = new Commerce(nstack, aiLedger, async () => (await stripeView()).mode as "test" | "live" | null, config.commerceLiveEnabled, opts.provisioner);
+  const commerce = new Commerce(db, aiLedger, async () => (await stripeView()).mode as "test" | "live" | null, config.commerceLiveEnabled, opts.provisioner);
 
   // ---------- sessions / auth ----------
   const cookieName = "amb_session";
@@ -151,7 +168,7 @@ export async function createApp(opts: AppOptions = {}) {
     const payload = tag("payload");
     if (!valid || Math.abs(Date.now() / 1000 - ev.created_at) > 60 || tag("u").length !== 1 || tag("u")[0] !== expectedUrl || tag("method")[0]?.toUpperCase() !== req.method
       || (raw ? payload.length !== 1 || payload[0] !== sha(raw) : payload.length > 1)) throw new HttpError(401, "Invalid authorization", "unauthenticated");
-    if (!(await nstack!.insert("auth_challenges", `nip98:${ev.id}`, { expires_at: Date.now() + 10 * 60_000 }))) throw new HttpError(401, "Authorization already used", "unauthenticated");
+    if (!(await db.insert("auth_challenges", `nip98:${ev.id}`, { expires_at: Date.now() + 10 * 60_000 }))) throw new HttpError(401, "Authorization already used", "unauthenticated");
     const user = await store.userByPubkey(ev.pubkey);
     if (!user) throw new HttpError(401, "No account for this key", "unauthenticated");
     return user;
@@ -454,7 +471,7 @@ export async function createApp(opts: AppOptions = {}) {
     if (path === "/api/cloud/return/redeem" && m === "POST") {
       const b = await body(req);
       const attemptId = String(b.attemptId ?? "");
-      const a = /^[0-9a-f-]{36}$/.test(attemptId) ? await nstack!.get("setup_attempts", attemptId) : null;
+      const a = /^[0-9a-f-]{36}$/.test(attemptId) ? await db.get("setup_attempts", attemptId) : null;
       if (!a) throw new HttpError(404, "Setup not found");
       await Credentials.verifyProof(b.proof, npubToHex(a.npub) ?? "", "setup-return", (token) => commerce.consumeReturn(attemptId, token, a.npub));
       return json({ ready: await commerce.attemptView(attemptId) });
@@ -881,7 +898,8 @@ export async function createApp(opts: AppOptions = {}) {
     const url = new URL(req.url);
     try {
       if (url.pathname === "/health") {
-        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: WEBSITE_BUILD });
+        if (pg) await pg.assertReady(appNpub, ownerNpub);
+        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: WEBSITE_BUILD, store: config.webStore });
       }
       if (url.pathname === "/_app/app.css") return new Response(APP_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache" } });
       if (url.pathname === "/_app/client.js") return new Response(await clientBundle(), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });
@@ -898,10 +916,15 @@ export async function createApp(opts: AppOptions = {}) {
         console.error("NStack error", e.status, e.code, e.message);
         return json({ error: "The service is temporarily unavailable. Please try again shortly.", code: "storage_unavailable" }, 503, { "retry-after": "5" });
       }
-      console.error("Unhandled error", e);
+      // PostgreSQL diagnostics can include private values from failed records.
+      if (pg && e instanceof Error && e.name.startsWith("Postgres")) {
+        console.error("Website database error");
+        return json({ error: "Storage unavailable", code: "storage_unavailable" }, 503);
+      }
+      console.error("Unhandled error", pg ? "website request failed" : e);
       return json({ error: "Internal server error" }, 500);
     }
   }
 
-  return { fetch, store, config };
+  return { fetch, store, config, close: async () => { await pg?.close(); } };
 }

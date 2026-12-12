@@ -4,7 +4,8 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 COPY public/ ./public/
 COPY src/ ./src/
-# All state lives in the site's NStack namespace; the container filesystem is disposable.
+COPY scripts/migrate-commerce.ts ./scripts/
+# External storage only. PostgreSQL cutover is an explicit, separate migration step.
 # Required at runtime: NSTACK_APP_NSEC (app signing key), APP_SECRET_KEY (seals Stripe secrets).
 ENV PORT=80 NSTACK_URL=https://nstack.otherstuff.ai NODE_ENV=production
 EXPOSE 80

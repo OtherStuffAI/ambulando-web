@@ -1,4 +1,5 @@
-import { NstackDb, type Row, type Where } from "./nstack.ts";
+import type { WebDb } from "./web-db.ts";
+import { type Row, type Where } from "./nstack.ts";
 import { num } from "./schema.ts";
 
 export interface User {
@@ -40,14 +41,10 @@ const toEnrolment = (r: Row): Enrolment => ({
 
 const ORDER_ID = { field: "id" };
 
-/**
- * All persistence for the website. NStack is the only durable source of truth: there is no
- * local cache or snapshot. Anything that must hold under concurrency is expressed as a unique
- * index (one row wins the insert) or a conditional update (compare-and-set), never as
- * read-then-write.
- */
+/** Website records use unique indexes and conditional updates in both stores.
+ * PostgreSQL additionally serializes multi-row seat transitions by cohort. */
 export class Store {
-  constructor(public db: NstackDb) {}
+  constructor(public db: WebDb) {}
 
   // ---------- ids ----------
   /** Monotonic integer ids (legacy ids are integers). Compare-and-set loop, gaps are acceptable. */
@@ -281,6 +278,7 @@ export class Store {
    * the (user,cohort) unique index admits one enrolment row and seat rows admit one holder.
    */
   async reserve(user: User, cohort: Cohort, reservedUntil: number): Promise<{ enrolment: Enrolment } | { error: "already_enrolled" | "cohort_full" }> {
+    if (this.db.atomic) return this.db.atomic(`cohort:${cohort.id}`, db => new Store(db).reserve(user, cohort, reservedUntil));
     for (let i = 0; i < MAX_RETRIES; i++) {
       const existing = await this.enrolmentFor(user.id, cohort.id);
       if (existing?.status === "paid") return { error: "already_enrolled" };
@@ -303,7 +301,8 @@ export class Store {
   }
 
   /** Idempotent: only the first settlement changes the row. */
-  async markPaid(cohort: Cohort, enr: Enrolment, p: { sessionId: string; amount: number | null; paymentIntent: string | null }) {
+  async markPaid(cohort: Cohort, enr: Enrolment, p: { sessionId: string; amount: number | null; paymentIntent: string | null }): Promise<void> {
+    if (this.db.atomic) return this.db.atomic(`cohort:${cohort.id}`, db => new Store(db).markPaid(cohort, enr, p));
     if (enr.status === "paid") return;
     await this.confirmSeat(cohort, enr.id);
     const set: Row = { status: "paid", paid_at: Date.now(), stripe_session_id: p.sessionId };
@@ -311,7 +310,8 @@ export class Store {
     if (p.paymentIntent) set.stripe_payment_intent = p.paymentIntent;
     await this.db.update("enrolments", String(enr.id), set, { status: { neq: "paid" } });
   }
-  async markFailed(enr: Enrolment, opts: { sessionId?: string } = {}) {
+  async markFailed(enr: Enrolment, opts: { sessionId?: string } = {}): Promise<void> {
+    if (this.db.atomic) return this.db.atomic(`cohort:${enr.cohort_id}`, db => new Store(db).markFailed(enr, opts));
     const where: Where = { status: { eq: "pending" } };
     if (opts.sessionId) where.stripe_session_id = { eq: opts.sessionId };
     if (await this.db.update("enrolments", String(enr.id), { status: "failed" }, where)) await this.releaseSeat(enr.id);

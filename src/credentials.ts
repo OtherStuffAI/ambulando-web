@@ -1,7 +1,7 @@
+import type { WebDb } from "./web-db.ts";
 import * as opaque from "@serenity-kit/opaque";
 import { randomBytes } from "node:crypto";
 import { verifyEvent } from "nostr-tools/pure";
-import type { NstackDb } from "./nstack.ts";
 import { num } from "./schema.ts";
 import type { SecretBox } from "./secrets.ts";
 import { DEFAULT_KSF, KSF_VALUES, PROOF_KIND, validNcryptsec, type Nip49Backup } from "./shared/credentials.ts";
@@ -17,19 +17,20 @@ const toCredential = (r: any): Credential => ({ user_id: num(r.id), opaque_recor
 
 /**
  * Server side of password-local accounts. The OPAQUE server setup is a long-lived secret sealed with
- * APP_SECRET_KEY in NStack settings; losing either makes every OPAQUE login fail, so it is created once and never
+ * APP_SECRET_KEY in website settings; losing either makes every OPAQUE login fail, so it is created once and never
  * overwritten. Pending login states are short-lived and held in memory (single website instance).
  */
 export class Credentials {
   private pending = new Map<string, { state: string; userId: number | null; identifier: string; expires: number }>();
-  private constructor(private db: NstackDb, private sealedSetup: string | null) {}
+  private constructor(private db: WebDb, private sealedSetup: string | null) {}
   private opened: string | null = null;
 
   /** Never overwrites an existing setup. An unreadable one (wrong APP_SECRET_KEY) disables OPAQUE routes, not the site. */
-  static async create(db: NstackDb, box: SecretBox): Promise<Credentials> {
+  static async create(db: WebDb, box: SecretBox): Promise<Credentials> {
     await opaque.ready;
     let sealed = (await db.get("settings", SETUP_KEY))?.value as string | undefined;
     if (!sealed) {
+      if ((await db.query("credentials", { select: ["id"], limit: 1 })).length) throw new Error("Existing credentials require the original OPAQUE server setup");
       // First writer wins; a concurrent instance re-reads the winner instead of overwriting it.
       await db.insert("settings", SETUP_KEY, { value: await box.seal(opaque.server.createSetup()) });
       sealed = (await db.get("settings", SETUP_KEY))!.value as string;

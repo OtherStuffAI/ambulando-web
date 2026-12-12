@@ -1,6 +1,7 @@
+import type { WebDb } from "./web-db.ts";
 import { npubEncode } from "nostr-tools/nip19";
 import { randomUUID } from "node:crypto";
-import { NstackDb, decodeSecret } from "./nstack.ts";
+import { decodeSecret } from "./nstack.ts";
 import { localSigner } from "./shared/nostr-profile.ts";
 import { creditRequest } from "./shared/credit-request.ts";
 import type { Config } from "./config.ts";
@@ -33,7 +34,7 @@ const sameTerms = (a: CourseCreditOffer, b: CourseCreditOffer) => Object.keys(a)
 
 /** Stores offer selection and frozen checkout bindings only. All money lives in NStack's shared ledger. */
 export class CourseCredits {
-  constructor(private db: NstackDb, private config: Config) {}
+  constructor(private db: WebDb, private config: Config) {}
   async selection(cohortId: number) { return (await this.db.get("course_credit_offers", String(cohortId)))?.offer_version as string | undefined; }
   offer(version: string | undefined) { return this.config.courseCreditOffers.find(o => o.version === version); }
   validateSelection(cohort: Pick<Cohort, "price_cents" | "currency">, version: string) {

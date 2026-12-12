@@ -27,13 +27,15 @@ export interface Config {
   /** Live Stripe charges for subscriptions/top-ups require explicit activation; test mode works without it. */
   commerceLiveEnabled: boolean;
   courseCreditOffers: CourseCreditOffer[];
-  /** NStack namespace this site stores everything in. */
+  webStore: "postgres" | "nstack";
+  webDatabaseUrl?: string;
+  /** Shared-service signing identity and legacy website storage. */
   nstack?: NstackSettings;
   adminNpubs: string[];
   /** hex pubkeys derived from adminNpubs */
   adminPubkeys: Set<string>;
   publicDir: string;
-  /** Passphrase that seals Stripe secrets at rest in NStack. Required: losing it makes saved Stripe keys unreadable. */
+  /** Passphrase that seals Stripe secrets at rest in website settings. Required: losing it makes saved Stripe keys unreadable. */
   secretKey?: string;
   baseUrl?: string;
   /** Relays the browser uses to read/publish Nostr kind 0 profiles. */
@@ -61,7 +63,12 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     appSecret: env.NSTACK_APP_NSEC,
     appSlug: env.NSTACK_APP_SLUG ?? "ambulando_web",
   } : undefined);
+  const webDatabaseUrl = overrides.webDatabaseUrl ?? env.AMBULANDO_WEB_DATABASE_URL;
+  const webStore = overrides.webStore ?? env.AMBULANDO_WEB_STORE ?? (webDatabaseUrl ? undefined : "nstack");
+  if (webStore !== "postgres" && webStore !== "nstack") throw new Error("Set AMBULANDO_WEB_STORE to postgres or nstack");
+  if (webStore === "postgres" && !webDatabaseUrl) throw new Error("AMBULANDO_WEB_DATABASE_URL is required for postgres");
   return {
+    webStore, webDatabaseUrl,
     courseCreditEnabled: overrides.courseCreditEnabled ?? env.COURSE_CREDIT_ENABLED === "true",
     legacyPasswordSignup: overrides.legacyPasswordSignup ?? env.LEGACY_PASSWORD_SIGNUP === "true",
     legacyPasswordLogin: overrides.legacyPasswordLogin ?? env.LEGACY_PASSWORD_LOGIN !== "false",
