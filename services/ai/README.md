@@ -82,12 +82,20 @@ The existing reporter-only signed `POST /admin/v1/usage` retains the customer re
 
 Days defaults to 30. Use 1, 7, 30 or 90 rolling 24-hour periods, or 0 for all time.
 Model, owner reference, agent npub and status are optional exact filters. Status accepts
-`paid`, `waived`, `pending` or `written_off`. Keep filters unchanged when passing
+`paid`, `waived`, `pending` or `written_off`. Optional `q` searches request UUID, model,
+agent or owner for a case-insensitive literal substring of up to 128 characters.
+With `days: 0`, `from` and `to` independently bound the inclusive UTC date range
+(`YYYY-MM-DD`). All filters combine with AND.
+
+Use `sort` (`at` by default, `cost`, `retail`, `margin`, `input` or `output`) and
+`dir` (`desc` by default or `asc`). Null options act like omitted options.
+Keep filters and ordering unchanged when passing the opaque
 `next_cursor` back as `cursor`. A null cursor in the response ends pagination.
 
 Each response computes `total`, `models` (keyed by model) and `daily` (UTC day) over the
-full selection. The `requests` array contains up to 25 calls ordered by completion time
-(falling back to creation time) then UUID, both descending. Each query reads a fresh snapshot.
+full selection. The `requests` array contains up to 25 calls from the sorted selection.
+Time uses completion time with creation time as fallback. Missing values sort last
+in either direction and ties use descending request UUID. Each query reads a fresh snapshot.
 Input includes cached tokens. Unknown token counts propagate to the corresponding total.
 Only settlements contribute money. Read amounts as signed integer pico-USD strings and
 preserve nulls for unavailable amounts. Missing provider receipts invalidate the affected

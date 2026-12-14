@@ -8,6 +8,11 @@
     AND ($2::text IS NULL OR model=$2)
     AND ($3::text IS NULL OR a.owner_ref=$3)
     AND ($4::text IS NULL OR agent_npub=$4)
+    AND ($10::text IS NULL OR strpos(lower(u.id::text),lower($10))>0
+         OR strpos(lower(model),lower($10))>0 OR strpos(lower(agent_npub),lower($10))>0
+         OR strpos(lower(a.owner_ref),lower($10))>0)
+    AND ($11::date IS NULL OR stamp >= ($11::timestamp AT TIME ZONE 'UTC'))
+    AND ($12::date IS NULL OR stamp < (($12 + 1)::timestamp AT TIME ZONE 'UTC'))
 ), filtered AS (
   SELECT * FROM classified WHERE $5::text IS NULL OR status=$5
 ), summary AS (
@@ -37,11 +42,22 @@
     'paid_off_ratio',CASE WHEN paid_cost IS NOT NULL THEN off_ratio END,
     'paid_2x_variance',(paid_retail-2*paid_cost)::text,'mismatches',mismatches) data
   FROM summary
+), keyed AS (
+  -- Normalize to descending numeric keys without converting money to floats.
+  SELECT *, (CASE WHEN $9::text='asc' THEN -1 ELSE 1 END) *
+    CASE $8::text WHEN 'at' THEN (extract(epoch FROM stamp)*1000000)::bigint
+      WHEN 'cost' THEN cost WHEN 'retail' THEN CASE WHEN paid OR waived THEN retail END
+      WHEN 'margin' THEN retail-cost WHEN 'input' THEN input WHEN 'output' THEN output
+    END AS sort_key
+  FROM filtered
 ), page AS (
-  SELECT * FROM filtered WHERE $6::timestamptz IS NULL OR (stamp,id)<($6,$7::uuid)
-  ORDER BY stamp DESC,id DESC LIMIT 26
+  SELECT * FROM keyed
+  WHERE $7::uuid IS NULL OR
+    (sort_key IS NOT NULL,coalesce(sort_key,0),id) <
+    ($6::text IS NOT NULL,coalesce($6::text::numeric,0),$7)
+  ORDER BY sort_key DESC NULLS LAST,id DESC LIMIT 26
 ), visible AS (
-  SELECT * FROM page ORDER BY stamp DESC,id DESC LIMIT 25
+  SELECT * FROM page ORDER BY sort_key DESC NULLS LAST,id DESC LIMIT 25
 )
 SELECT jsonb_build_object(
   'total',(SELECT data FROM reports WHERE model IS NULL AND day IS NULL),
@@ -54,8 +70,8 @@ SELECT jsonb_build_object(
     'model',model,'owner',owner,'agent',agent_npub,'status',status,'input',input,'output',output,
     'cached',cached,'retail',CASE WHEN paid OR waived THEN retail::text END,
     'cost',cost::text,'margin',(retail-cost)::text,'tariff',tariff_id)
-    ORDER BY stamp DESC,id DESC) FROM visible),'[]'),
+    ORDER BY sort_key DESC NULLS LAST,id DESC) FROM visible),'[]'),
   'next_cursor',CASE WHEN (SELECT count(*) FROM page)>25 THEN (
-    SELECT translate(encode(convert_to((extract(epoch FROM stamp)*1000000)::bigint::text || '/' || id,'UTF8'),
-                            'base64'),'+/=','-_')
-    FROM visible ORDER BY stamp,id LIMIT 1) END)
+    SELECT translate(encode(convert_to(coalesce(sort_key::text,'null') || '/' || id,'UTF8'),
+                            'base64'),E'+/=\n','-_')
+    FROM visible ORDER BY sort_key ASC NULLS FIRST,id LIMIT 1) END)

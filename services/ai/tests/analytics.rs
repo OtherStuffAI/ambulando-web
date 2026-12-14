@@ -96,6 +96,13 @@ async fn signed_analytics_binary() {
     let mut q = json!({"analytics":true,"days":30,"model":null,"owner":null,"agent":null,"status":null,"cursor":null});
     assert_eq!(post(&p.keys, q.clone()).await.unwrap().status(), 403);
     for bad in [
+        json!({"sort":"owner"}),
+        json!({"dir":"up"}),
+        json!({"q":"x".repeat(129)}),
+        json!({"from":"2020-01-01"}),
+        json!({"days":0,"to":"2026-02-29"}),
+        json!({"days":0,"from":"2026-2-01"}),
+        json!({"days":0,"from":"2026-02-02","to":"2026-02-01"}),
         json!({"days":2}),
         json!({"days":"30"}),
         json!({"before":null}),
@@ -180,6 +187,88 @@ async fn signed_analytics_binary() {
         assert_eq!(empty["total"]["calls"], 0);
         assert_eq!(empty["requests"], json!([]));
     }
+    assert_eq!(
+        first,
+        read(json!({"analytics":true,"sort":null,"dir":null,"q":null,"from":null,"to":null})).await
+    );
+    for (term, count) in [
+        (agent.to_uppercase(), 29),
+        (p.npub.to_uppercase(), 29),
+        ("OsS".into(), 26),
+        (
+            first["requests"][0]["id"].as_str().unwrap().to_uppercase(),
+            1,
+        ),
+        ("%".into(), 0),
+        ("_".into(), 0),
+        ("private-canary".into(), 0),
+        ("x".repeat(128), 0),
+    ] {
+        assert_eq!(
+            read(json!({"analytics":true,"q":term})).await["total"]["calls"],
+            count
+        );
+    }
+    assert_eq!(
+        read(json!({"analytics":true,"q":"OSS","status":"waived"})).await["total"]["calls"],
+        0
+    );
+    sqlx::query(r#"UPDATE calls SET finished_at='2020-02-29T23:59:59.999999Z',
+        usage='{"prompt":2,"completion":11,"cost_usd":"0.000000000009"}' WHERE finished_at < now()-interval '35 days'"#)
+        .execute(&pool).await.unwrap();
+    for (from, to, count) in [
+        (Some("2020-02-29"), Some("2020-02-29"), 1),
+        (None, Some("2020-02-28"), 0),
+        (Some("2020-03-01"), None, 29),
+    ] {
+        assert_eq!(
+            read(json!({"analytics":true,"days":0,"from":from,"to":to})).await["total"]["calls"],
+            count
+        );
+    }
+    for sort in ["at", "cost", "margin", "retail", "input", "output"] {
+        for dir in ["asc", "desc"] {
+            let mut query = json!({"analytics":true,"days":0,"sort":sort,"dir":dir});
+            let a = read(query.clone()).await;
+            assert_eq!(a["requests"].as_array().unwrap().len(), 25);
+            query["cursor"] = a["next_cursor"].clone();
+            let b = read(query).await;
+            assert!(b["next_cursor"].is_null());
+            assert_eq!(a["total"], b["total"]);
+            let rows: Vec<_> = a["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .chain(b["requests"].as_array().unwrap())
+                .collect();
+            assert_eq!(
+                rows.iter()
+                    .map(|r| &r["id"])
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
+                30
+            );
+            for pair in rows.windows(2) {
+                let (x, y) = (&pair[0][sort], &pair[1][sort]);
+                if x == y {
+                    assert!(pair[0]["id"].as_str() > pair[1]["id"].as_str());
+                } else if !y.is_null() {
+                    assert!(!x.is_null());
+                    let number = |v: &Value| {
+                        v.as_str()
+                            .map(|s| s.parse::<i128>().unwrap())
+                            .unwrap_or_else(|| v.as_i64().unwrap() as i128)
+                    };
+                    let less = if sort == "at" {
+                        x.as_str() < y.as_str()
+                    } else {
+                        number(x) < number(y)
+                    };
+                    assert_eq!(less, dir == "asc", "{sort} {dir}");
+                }
+            }
+        }
+    }
     sqlx::query("UPDATE calls SET usage=NULL WHERE hold_amount=0")
         .execute(&pool)
         .await
@@ -213,5 +302,11 @@ async fn signed_analytics_binary() {
     ] {
         assert!(paid["total"][field].is_null());
     }
+    let null_page = read(json!({"analytics":true,"sort":"cost","dir":"asc"})).await;
+    let tail =
+        read(json!({"analytics":true,"sort":"cost","dir":"asc","cursor":null_page["next_cursor"]}))
+            .await;
+    assert_eq!(tail["requests"].as_array().unwrap().len(), 4);
+    assert!(null_page["requests"][24]["id"].as_str() > tail["requests"][0]["id"].as_str());
     service.kill().await.unwrap();
 }

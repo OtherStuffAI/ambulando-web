@@ -644,6 +644,11 @@ enum OperatorPage {
         agent: Option<String>,
         status: Option<String>,
         cursor: Option<String>,
+        sort: Option<String>,
+        dir: Option<String>,
+        q: Option<String>,
+        from: Option<String>,
+        to: Option<String>,
     },
 }
 
@@ -653,26 +658,48 @@ async fn operator_usage(State(st): State<Shared>, method: Method, uri: Uri, head
     let page: OperatorPage = parse_json(&body)?;
     let query = match page {
         OperatorPage::Customers { before } => sqlx::query_scalar(OPERATOR_SQL).bind(before),
-        OperatorPage::Analytics { analytics, days, model, owner, agent, status, cursor } => {
+        OperatorPage::Analytics { analytics, days, model, owner, agent, status, cursor, sort, dir, q, from, to } => {
+            let sort = sort.as_deref().unwrap_or("at");
+            let dir = dir.as_deref().unwrap_or("desc");
+            let date = |value: String| {
+                chrono::NaiveDate::parse_from_str(&value, "%Y-%m-%d").ok()
+                    .filter(|d| value.len() == 10 && d.to_string() == value && !value.starts_with("0000"))
+                    .ok_or_else(|| LedgerError::BadRequest("Invalid UTC date".into()))
+            };
+            let from = from.map(date).transpose()?;
+            let to = to.map(date).transpose()?;
             let days = days.unwrap_or(30);
             if !analytics || !matches!(days, 0 | 1 | 7 | 30 | 90)
+                || !matches!(sort, "at" | "cost" | "retail" | "input" | "output" | "margin")
+                || !matches!(dir, "asc" | "desc")
+                || q.as_ref().is_some_and(|v| v.chars().count() > 128 || v.contains('\0'))
+                || (days != 0 && (from.is_some() || to.is_some()))
+                || from.zip(to).is_some_and(|(a, b)| a > b)
                 || !matches!(status.as_deref(), None | Some("paid" | "waived" | "pending" | "written_off"))
             {
                 return Err(LedgerError::BadRequest("Invalid analytics filters".into()).into());
             }
-            let mut stamp = None;
+            let mut boundary = None;
             let mut id = None;
             if let Some(token) = cursor {
                 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
                 let invalid = || LedgerError::BadRequest("Invalid cursor".into());
                 let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid())?;
-                let (micros, key) = std::str::from_utf8(&bytes).ok()
+                let (value, key) = std::str::from_utf8(&bytes).ok()
                     .and_then(|s| s.split_once('/')).ok_or_else(invalid)?;
-                stamp = Some(micros.parse().ok().and_then(DateTime::<Utc>::from_timestamp_micros).ok_or_else(invalid)?);
+                // Default ordering retains the original epoch-microseconds/UUID cursor.
+                if sort == "at" {
+                    let micros = value.parse::<i64>().map_err(|_| invalid())?;
+                    DateTime::<Utc>::from_timestamp_micros(micros).ok_or_else(invalid)?;
+                    boundary = Some(micros.to_string());
+                } else if value != "null" {
+                    boundary = Some(value.parse::<i128>().map_err(|_| invalid())?.to_string());
+                }
                 id = Some(Uuid::parse_str(key).map_err(|_| invalid())?);
             }
             sqlx::query_scalar(ANALYTICS_SQL).bind(days).bind(model).bind(owner)
-                .bind(agent).bind(status).bind(stamp).bind(id)
+                .bind(agent).bind(status).bind(boundary).bind(id)
+                .bind(sort.to_owned()).bind(dir.to_owned()).bind(q).bind(from).bind(to)
         }
     };
     let report: Value = query
