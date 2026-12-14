@@ -12,7 +12,7 @@ The service has two jobs:
 
 - All amounts are signed 64-bit integers in **pico-USD**; JSON field names say so explicitly (`pico_usd`), never micro-USD or dollars (`1 USD = 1_000_000_000_000`), customer retail price. JSON carries them as decimal strings (`"210000000000"`) plus a display string (`"USD 0.21"`). No floating point anywhere in accounting.
 - Usage charges are rounded **up** to a whole pico-USD per call.
-- **Admission gate:** `ADMISSION_MIN = USD 0.21`. Account and agent status report this floor. Each safe active tariff in `GET /v1/tariffs` also reports its own `minimum` amount. Compare exact `pico_usd` strings as integers because display amounts truncate fractional cents.
+- **Admission gate.** Account and agent status use the lowest active reservation at the default output cap. The old USD 0.21 display fallback applies only with an empty catalogue. A model needs an active tariff to start. Each safe active tariff in `GET /v1/tariffs` also reports its own `minimum` amount. Compare exact `pico_usd` strings as integers because display amounts truncate fractional cents.
 - **Top-up options** offered to clients: USD 25 and USD 50 (`[2500, 5000]` cents). The service never initiates purchases; ambulando-web sells them.
 
 ### Lots and spend order
@@ -27,7 +27,13 @@ Expiry follows the existing website terms (monthly allowance expires at renewal;
 
 `available = Σ unexpired lot remaining − Σ open hold amounts − outstanding debt`.
 
-`debt` arises only when an actual settled charge exceeds what the account's lots can cover. It is repaid first from the next allocation. An account with debt or with `available < ADMISSION_MIN` admits no new call.
+`debt` arises only when an actual settled charge exceeds what the account's lots can cover. It is repaid first from the next allocation. A prepaid account needs zero debt and enough available credit for the exact model reservation. GPT-OSS at 300,000 pico-USD per prompt token and 1,200,000 per output token reserves USD 0.049152 at the default 8,192 output cap.
+
+### Unlimited personal allowance
+
+Only the configured personal owner with a grant issued by that same owner receives unlimited access. Workspace accounts, other administrators and the agent’s own payer identity cannot inherit it. Grant validity, authentication, model restrictions, concurrency and pricing checks still apply. The account and customer usage responses expose `unlimited` while retaining the actual balance and any historical holds. Valid agent grants report their own flag. Use this flag to display unlimited access and suppress top-up prompts.
+
+A new unlimited call records a zero hold. Settlement records a zero customer charge and the normal tariff value in the immutable charge memo as `metered_pico_usd`. No lot debit or debt occurs. Token totals and provider cost signals continue to appear in usage reports. Earlier reservations settle under their original terms. Authenticated audit exposes aggregate `unlimited_accounts`, `unlimited_settlements`, `unlimited_metered_pico_usd`, `unlimited_meter_mismatches`, `held_calls`, `dispatched_calls` and `oldest_pending_seconds` (null with no pending calls).
 
 ### Entries
 
@@ -72,7 +78,7 @@ The request's NIP-98 event (which commits to the exact body hash) is stored as t
 
 - `GET /v1/grants?account_id=` lists grants for accounts the caller owns/administers.
 - `DELETE /v1/grants/:grant_id` (payer-signed) revokes immediately. Revocation is checked atomically at admission. Calls already admitted complete and settle normally.
-- `GET /v1/agent/status` (agent-signed) returns the agent's active grants and, for each, `admission: "ok" | "insufficient_credit" | "debt" | "revoked" | "expired"`. Balances of the payer are summarised only as `available_at_least_gate: bool` to agents.
+- `GET /v1/agent/status` (agent-signed) returns the agent's active grants and, for each, `admission: "ok" | "insufficient_credit" | "debt" | "revoked" | "expired"`. Agents receive `available_at_least_gate: bool` and `unlimited: bool` without the payer balance.
 
 A personal account is opened implicitly for the payer npub on first `GET /v1/account`. Workspace accounts are created by ambulando-web provisioning (`/internal/v1/accounts`) with listed administrator npubs.
 
@@ -129,16 +135,16 @@ admitted(held) -> dispatched -> settled
 held -> released   (only when no dispatch was ever recorded)
 ```
 
-1. **Admission** (one Postgres transaction, `SELECT … FOR UPDATE` on the billing account): grant exists for this agent, not revoked/expired; account has no debt and `available >= model_hold`; tariff active for the model. Inserts the call (unique `call_id`, bound to the authenticated agent, the grant's payer account, the model, the upstream host/path and the SHA-256 of the exact ciphertext body that the NIP-98 `payload` tag committed to) and a hold of `max(ADMISSION_MIN, context_ceiling × highest_input_rate + max_output_tokens × output_rate)` with the tariff version frozen on the call. Concurrent calls require the sum of their holds. Unknown context ceilings and arithmetic overflow prevent admission.
+1. **Admission** (one Postgres transaction, `SELECT … FOR UPDATE` on the billing account): grant exists for this agent, not revoked/expired; prepaid account has no debt and `available >= model_hold`; tariff active for the model. Inserts the call (unique `call_id`, bound to the authenticated agent, the grant's payer account, the model, the upstream host/path and the SHA-256 of the exact ciphertext body that the NIP-98 `payload` tag committed to) and a prepaid hold of `context_ceiling × highest_input_rate + effective_output_cap × output_rate`. The relay freezes the tariff and the smaller of the tariff cap and any explicit positive output cap. It forwards the same cap for [enclave enforcement](https://docs.tinfoil.sh/guides/proxy-server). This applies per generation. Prompt estimates and expected cache hits never reduce the hold. Concurrent calls require the sum of their holds. Unknown context ceilings and arithmetic overflow prevent admission.
 2. **Dispatch** is committed before the upstream request starts.
-3. **Settlement** from `X-Tinfoil-Usage-Metrics`: `charge = ceil(prompt_uncached × input + cached × cached_input + completion × output)` using the call's frozen tariff. The hold is released and the charge debited across lots in spend order in one transaction. If lots cannot cover the charge, the shortfall becomes `debt` (for example after an in-flight reversal or expiry).
-4. **Uncertainty**: missing, ambiguous or unparseable usage, usage beyond the prompt or output bound, automatic charge above the recorded hold, model mismatch in usage, unpriced dimensions (`web_search_calls > 0`, `other_cost_usd > 0`, cached tokens without a cached tariff), upstream reset, relay crash after dispatch → `pending_reconcile`. The hold stays; nothing is charged from a guess and nothing is released on a timeout. If the client disconnects, the relay keeps reading upstream (bounded by `DRAIN_TIMEOUT`, default 120 s, and `DRAIN_MAX_BYTES`) to obtain the trailer.
+3. **Settlement** from `X-Tinfoil-Usage-Metrics`: `charge = ceil(prompt_uncached × input + cached × cached_input + completion × output)` using the call's frozen tariff. Matching complete usage maps across headers or trailers count once. Conflicts require review. The hold is released and the prepaid charge debited across lots in spend order in one transaction. If lots cannot cover the charge, the shortfall becomes `debt` (for example after an in-flight reversal or expiry).
+4. **Uncertainty**: missing, ambiguous or unparseable usage, usage beyond the prompt or output bound, usage above the frozen output cap, automatic prepaid charge above the recorded hold, model mismatch in usage, unpriced dimensions (`web_search_calls > 0`, `other_cost_usd > 0`, cached tokens without a cached tariff unless verified under the historical exception below), upstream reset, relay crash after dispatch → `pending_reconcile`. The hold stays; nothing is charged from a guess and nothing is released on a timeout. If the client disconnects, the relay keeps reading upstream (bounded by `DRAIN_TIMEOUT`, default 120 s, and `DRAIN_MAX_BYTES`) to obtain the trailer.
 5. **Release** only when the upstream request was never sent (admission succeeded, dispatch never committed, or the connection to upstream failed before any byte was written), or when upstream refused without usage: 401/402/403 (the relay's own key/account was refused; observed live, Tinfoil's enclave-hosted router seals its `invalid_api_key` 401 with a response nonce), or another client error (400, 404, 405, 413, 415, 422) **without** an `Ehbp-Response-Nonce` (produced before the enclave opened the request, EHBP §5.3). Tinfoil documents that "failed or rejected requests are not billed" (tinfoil.sh/pricing, read 2026-12-10). Reason `upstream_rejected_unbilled_<status>`. 5xx, 429, rejections carrying a nonce and anything with usage follow step 3/4.
 6. **Duplicate `call_id`**: never re-dispatches, whatever headers or body accompany it. For the agent that made the call it returns `409 call_replayed` with the original receipt (including `ciphertext_sha256`), so a tampered header or reused id cannot move billing to another payer, grant or model. Any other authenticated agent gets `409 call_id_unavailable` with no receipt, account or digest data.
 7. **Startup recovery**: calls left `held` without dispatch are released; calls left `dispatched` become `pending_reconcile`.
-8. **Reviewed resolution** (`POST /admin/v1/calls/:id/resolve`, admin-signed): `{"resolution":"settle","usage":{...},"evidence":"..."}`, `{"resolution":"release","evidence":"..."}` or `{"resolution":"write_off","evidence":"..."}`. Every resolution is an audited entry naming the administrator.
+8. **Reviewed resolution** (`POST /admin/v1/calls/:id/resolve`, admin-signed): `{"resolution":"settle","usage":"prompt=10,completion=1,model=gpt-oss-120b","evidence":"..."}`, `{"resolution":"release","evidence":"..."}` or `{"resolution":"write_off","evidence":"..."}`. Every resolution is an audited entry naming the administrator.
 
-`cost_usd` reported by Tinfoil is recorded as a reconciliation signal only. It never changes the customer charge.
+The GPT-OSS tariff dated 2026-12-14 prices cached and uncached input at the same rate. For the exact legacy GPT-OSS tariff dated 2026-12-10, cached tokens can use the frozen input rate only when the independent provider cost matches full-prompt list pricing exactly. The provider signal never sets the retail price. A signed administrator may omit `usage` when settling this legacy tariff’s HTTP 200 calls pending specifically for missing cache pricing. The service reuses the stored receipt and verifies the cost. Ambiguous receipts require separate evidence.
 
 ## 6. Account projection
 
@@ -157,7 +163,8 @@ held -> released   (only when no dispatch was ever recorded)
   "held": {"pico_usd": "...", "display": "...", "open_calls": 0},
   "pending_reconcile": {"count": 0},
   "debt": {"pico_usd": "0", "display": "USD 0.00"},
-  "admission": {"state": "ok|insufficient_credit|debt", "minimum": {"pico_usd": "210000000000", "display": "USD 0.21"}},
+  "unlimited": false,
+  "admission": {"state": "ok|insufficient_credit|debt", "minimum": {"pico_usd": "49152000000", "display": "USD 0.04"}},
   "topup_options_usd_cents": [2500, 5000],
   "as_of": "RFC3339"
 }

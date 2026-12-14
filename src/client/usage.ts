@@ -23,7 +23,7 @@ function chart(title: string, points: Point[]) {
 function summary(r: any) {
   const fields = ["available", "held", "monthly", "purchased", "trial", "adopted", "debt"];
   return `<p class="muted">Managed calls · USD · UTC · All time. Charts show periods with settled calls.</p>
-    <div class="stats">${fields.map(k => `<div class="stat"><b>${usd(r[k])}</b><span>${k}</span></div>`).join("")}</div>
+    <div class="stats">${fields.map(k => `<div class="stat"><b>${k === "available" && r.unlimited === true ? "Unlimited" : usd(r[k])}</b><span>${k}</span></div>`).join("")}</div>
     <div class="usage-charts">${chart("Daily spend", [...r.daily].reverse())}${chart("Monthly spend", [...r.monthly_spend].reverse())}
     ${chart("By agent", r.agents)}${chart("By model", r.models)}</div><h3>Charges and adjustments</h3>`;
 }
