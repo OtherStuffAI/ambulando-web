@@ -37,6 +37,15 @@ The 2× retail multiplier applies independently of the reservation. It implies a
 
 The relay cannot inspect the EHBP body. It depends on [Tinfoil proxy enforcement](https://docs.tinfoil.sh/guides/proxy-server) of the forwarded model, one choice and output cap and on accurate provider metrics. A usage mismatch is detected after potential upstream spend. Built-in search can incur separate fees and invoke multiple generations with fresh caps. The reservation cannot guarantee a provider spending ceiling. Verify enforcement for both relay paths and restrict built-in tools upstream or explicitly accept that exposure before rollout.
 
+## Reading the operator report
+
+Compare the same account scope and time range before drawing conclusions from Tinfoil totals. The report covers all settled calls. Pending calls and write-offs appear as counts only. The receipt field `cost_usd` provides an estimate of provider cost. Invoice verification requires separate provider records.
+
+* Customer debits sum lot consumption and new debt once per call. Charge mismatches flag differences from settlement records, including unexpected entries on unsettled calls. A missing or malformed waiver meter also flags the call.
+* The original reservation determines the split. A zero hold indicates a waived owner call. Its stored meter shows tariff value without a customer debit. Earlier paid calls remain in the paid group. Estimated margin subtracts both groups’ receipt costs from total debits.
+* `paid_2x_variance` subtracts twice the paid group's receipt cost from its debits in pico-USD. `paid_off_ratio` counts individual paid calls that differ from that benchmark, even if differences cancel. Frozen tariffs can legitimately differ from 2×.
+* A missing or unsupported receipt cost makes the affected group's cost and overall margin unavailable. A missing paid cost also makes both paid comparisons unavailable. A missing waived cost leaves the paid comparison intact.
+
 ## Run
 
 ```sh

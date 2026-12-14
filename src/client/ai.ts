@@ -1,3 +1,4 @@
+import { usd } from "./usage.ts";
 // Managed AI credit (Ambulando ledger) and Cloud setup status. Balances come from the single AI ledger via the
 // website server; purchases are hosted Stripe Checkout and only count after server-side verification.
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
@@ -16,11 +17,11 @@ export function initAiCredit(root: HTMLElement, api: Api) {
       const sub = (v.subscriptions ?? []).find((x: any) => ["active", "trialing", "past_due"].includes(x.status));
       root.innerHTML = `<h2>Managed AI credit</h2>
 <p class="muted small">Ambulando ledger · customer prices · as of ${esc(p.as_of)}${testMode ? " · <strong>Test payments</strong>" : ""}</p>
-<div class="stats"><div class="stat"><b>${p.unlimited === true ? "Unlimited" : esc(p.available.display)}</b><span>Available</span></div>
-<div class="stat"><b>${esc(p.monthly_included.display)}</b><span>Monthly included${p.monthly_included.expires_at ? ` · expires ${esc(new Date(p.monthly_included.expires_at).toLocaleDateString())}` : ""}</span></div>
-<div class="stat"><b>${esc(p.purchased.display)}</b><span>Purchased (carries forward)</span></div>
-<div class="stat"><b>${esc(p.held.display)}</b><span>Held for ${esc(p.held.open_calls)} in-flight request${p.held.open_calls === 1 ? "" : "s"}</span></div>
-${p.debt.pico_usd !== "0" ? `<div class="stat"><b>${esc(p.debt.display)}</b><span>Owed</span></div>` : ""}</div>
+<div class="stats"><div class="stat"><b>${p.unlimited === true ? "Unlimited" : usd(p.available.pico_usd, "USD ")}</b><span>Available</span></div>
+<div class="stat"><b>${usd(p.monthly_included.pico_usd, "USD ")}</b><span>Monthly included${p.monthly_included.expires_at ? ` · expires ${esc(new Date(p.monthly_included.expires_at).toLocaleDateString())}` : ""}</span></div>
+<div class="stat"><b>${usd(p.purchased.pico_usd, "USD ")}</b><span>Purchased (carries forward)</span></div>
+<div class="stat"><b>${usd(p.held.pico_usd, "USD ")}</b><span>Held for ${esc(p.held.open_calls)} in-flight request${p.held.open_calls === 1 ? "" : "s"}</span></div>
+${p.debt.pico_usd !== "0" ? `<div class="stat"><b>${usd(p.debt.pico_usd, "USD ")}</b><span>Owed</span></div>` : ""}</div>
 <p>${esc(ADMISSION[p.admission.state] ?? "")}</p>
 <div class="cos-actions">${options.map((c) => `<button class="btn btn-outline" type="button" data-topup="${c}">Top up USD ${c / 100}</button>`).join("")}
 ${sub ? `<span class="pill">Cloud plan ${esc(sub.status)}</span>` : `<button class="btn btn-primary" type="button" data-cloud>Start Cloud · USD 50/month</button>`}</div>

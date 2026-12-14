@@ -463,12 +463,44 @@ async fn unlimited_binds_to_personal_payer_and_never_spends_lots() {
         .bind(Option::<Uuid>::None).fetch_one(&pool).await.unwrap();
     assert_eq!(operator["total"]["retail"], "0");
     assert_eq!(operator["total"]["wholesale"], "54000000");
+    assert_eq!(operator["total"]["margin"], "-54000000");
     assert_eq!(operator["total"]["mismatches"], 0);
     let usage: serde_json::Value = sqlx::query_scalar(include_str!("../src/customer.sql"))
         .bind(owner).bind(Option::<i64>::None).bind(10i64).bind(owner).fetch_one(&pool).await.unwrap();
     assert_eq!(usage["unlimited"], true);
     assert_eq!(usage["models"][0]["tokens"], 240);
     assert_eq!(usage["models"][0]["spend"], "0");
+    assert_eq!(operator["total"]["waived_metered"], "108000000");
+    assert_eq!(operator["total"]["waived_cost"], "54000000");
+    assert_eq!(operator["total"]["waived_calls"], 2);
+    assert_eq!(operator["total"]["paid_calls"], 0);
+    assert_eq!(operator["total"]["paid_off_ratio"], 0);
+
+    // Same owner, paid workspace. Opposite differences cancel only in the total.
+    purchased(&pool, workspace, 2500, "workspace-paid").await;
+    for cost in ["0.000026", "0.000028", "0.000027"] {
+        let call = Uuid::new_v4();
+        ledger::admit(&pool, req(call, wg, &agent)).await.unwrap();
+        ledger::mark_dispatched(&pool, call).await.unwrap();
+        let receipt = format!("prompt=100,completion=20,model=gpt-oss-120b,cost_usd={cost}");
+        ledger::finish(&pool, call, Some(&receipt), Some(200), None).await.unwrap();
+    }
+    sqlx::query("UPDATE calls SET usage=usage-'cost_usd' WHERE account_id=$1")
+        .bind(account).execute(&pool).await.unwrap();
+    let mixed: serde_json::Value = sqlx::query_scalar(include_str!("../src/operator.sql"))
+        .bind(Option::<Uuid>::None).fetch_one(&pool).await.unwrap();
+    let total = &mixed["total"];
+    assert_eq!(total["paid_calls"], 3);
+    assert_eq!(total["paid_retail"], "162000000");
+    assert_eq!(total["paid_cost"], "81000000");
+    assert_eq!(total["paid_2x_variance"], "0");
+    assert_eq!(total["paid_off_ratio"], 2);
+    assert_eq!(total["mismatches"], 0);
+    assert_eq!(total["waived_missing"], 2);
+    assert!(total["waived_cost"].is_null() && total["margin"].is_null());
+    let workspace_row = mixed["customers"].as_array().unwrap().iter().find(|r| r["kind"] == "workspace").unwrap();
+    assert_eq!(workspace_row["margin"], "81000000");
+    assert_eq!(workspace_row["waived_calls"], 0);
 }
 
 #[tokio::test]
@@ -528,4 +560,61 @@ async fn lower_output_budget_is_frozen_and_cannot_hide_a_provider_overrun() {
     assert_eq!(audit["held_calls"], 0);
     assert_eq!(audit["dispatched_calls"], 0);
     assert_eq!(audit["ok"], true);
+}
+
+#[tokio::test]
+async fn receipt_comparison_uses_only_settlements_and_never_rounds_missing_costs() {
+    let pool = fresh_db().await;
+    install_tariff(&pool).await;
+    let p = payer(&pool).await;
+    let agent = npub(&nostr::key::Keys::generate());
+    let g = grant(&pool, &p, &agent).await;
+    purchased(&pool, p.account, 2500, "receipt-test").await;
+    let report = || async {
+        let rows: serde_json::Value = sqlx::query_scalar(include_str!("../src/operator.sql"))
+            .bind(Option::<Uuid>::None).fetch_one(&pool).await.unwrap();
+        rows["total"].clone()
+    };
+    let paid = Uuid::new_v4();
+    for (id, cost, failure) in [
+        (paid, "2.7000001e-5", None),
+        (Uuid::new_v4(), "0.09", Some("drain_timeout")),
+        (Uuid::new_v4(), "0.08", Some("drain_timeout")),
+    ] {
+        ledger::admit(&pool, req(id, g, &agent)).await.unwrap();
+        ledger::mark_dispatched(&pool, id).await.unwrap();
+        let usage = format!("prompt=100,completion=20,model=gpt-oss-120b,cost_usd={cost}");
+        ledger::finish(&pool, id, Some(&usage), Some(200), failure).await.unwrap();
+        if cost == "0.08" {
+            ledger::resolve(&pool, id, "admin", "write_off", None, "reviewed").await.unwrap();
+        }
+    }
+    let total = report().await;
+    assert_eq!(total["pending"], 1);
+    assert_eq!(total["written_off"], 1);
+    assert_eq!(total["retail"], "54000000");
+    assert_eq!(total["wholesale"], "27000001");
+    assert_eq!(total["margin"], "26999999");
+    assert_eq!(total["paid_2x_variance"], "-2");
+    assert_eq!(total["paid_off_ratio"], 1);
+    assert_eq!(total["missing"], 0);
+    assert_eq!(total["mismatches"], 0);
+    // Simulate damaged projections in this disposable database.
+    for cost in ["1e-13", "invalid", "-1"] {
+        sqlx::query("UPDATE calls SET usage=jsonb_set(usage,'{cost_usd}',to_jsonb($2::text)), charge=NULL WHERE id=$1")
+            .bind(paid).bind(cost).execute(&pool).await.unwrap();
+        let gap = report().await;
+        assert_eq!(gap["retail"], "54000000");
+        assert_eq!(gap["missing"], 1);
+        assert_eq!(gap["paid_missing"], 1);
+        assert_eq!(gap["waived_cost"], "0");
+        assert!(gap["paid_off_ratio"].is_null() && gap["paid_2x_variance"].is_null());
+        assert_eq!(gap["mismatches"], 1);
+        assert!(gap["wholesale"].is_null() && gap["margin"].is_null());
+    }
+    sqlx::query("UPDATE calls SET state='pending_reconcile' WHERE id=$1").bind(paid).execute(&pool).await.unwrap();
+    let inconsistent = report().await;
+    assert_eq!(inconsistent["mismatches"], 1);
+    assert_eq!(inconsistent["retail"], "0");
+    assert_eq!(inconsistent["missing"], 0);
 }

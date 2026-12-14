@@ -17,7 +17,8 @@ WITH owner AS (
   -- One settlement can drain several lots and incur debt. Include zero-price settlements.
   SELECT max(e.id) id, c.finished_at AT TIME ZONE 'UTC' stamp, c.agent_npub agent, c.model,
          (c.usage->>'prompt')::bigint + (c.usage->>'completion')::bigint tokens,
-         -sum(e.delta) spend
+         -- Release supplies a history id for zero-price calls, never spend.
+         -coalesce(sum(e.delta) FILTER (WHERE e.kind IN ('charge','debt')),0) spend
   FROM entries e JOIN calls c ON c.id=e.call_id AND c.account_id=(SELECT id FROM owner)
   WHERE c.state='settled' AND e.kind IN ('charge','debt','hold_release')
   GROUP BY c.id
