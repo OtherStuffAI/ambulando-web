@@ -3,7 +3,7 @@
 pub const PICO_PER_USD: i64 = 1_000_000_000_000;
 pub const PICO_PER_CENT: i64 = PICO_PER_USD / 100;
 
-/// Minimum available retail credit that admits a managed call (USD 0.21).
+/// Legacy gate for historical receipts and empty-catalogue display only.
 pub const ADMISSION_MIN: i64 = 21 * PICO_PER_CENT;
 
 /// Customer top-up amounts offered (cents).

@@ -43,6 +43,7 @@ WITH owner AS (
 )
 SELECT jsonb_build_object(
   'owner',jsonb_build_object('kind','person','npub',$1::text),
+  'unlimited',($1::text=$4::text AND EXISTS(SELECT 1 FROM owner)),
   'available',(monthly+purchased+trial+adopted-debt-held)::text,
   'monthly',monthly::text,'purchased',purchased::text,'trial',trial::text,
   'adopted',adopted::text,'debt',debt::text,'held',held::text,

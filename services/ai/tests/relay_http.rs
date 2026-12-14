@@ -24,6 +24,8 @@ enum Mode {
     Slow,
     HeaderUsage,
     ConflictingUsage,
+    DuplicateUsage,
+    CombinedUsage,
     Reject401,
     Reject401WithNonce,
     Reject400WithNonce,
@@ -77,7 +79,7 @@ async fn fake_upstream(mode: Mode, seen: Arc<Seen>) -> u16 {
                                     return;
                                 }
                             }
-                            if matches!(mode, Mode::Stream | Mode::Slow | Mode::ConflictingUsage) {
+                            if matches!(mode, Mode::Stream | Mode::Slow | Mode::ConflictingUsage | Mode::DuplicateUsage | Mode::CombinedUsage) {
                                 let mut t = http::HeaderMap::new();
                                 t.insert(relay::USAGE_HEADER, usage.parse().unwrap());
                                 let _ = tx.send(Ok(Frame::trailers(t))).await;
@@ -87,14 +89,17 @@ async fn fake_upstream(mode: Mode, seen: Arc<Seen>) -> u16 {
                         res.headers_mut().insert("ehbp-response-nonce", "ab".repeat(32).parse().unwrap());
                         res.headers_mut().insert("content-type", "text/event-stream".parse().unwrap());
                         res.headers_mut().insert("x-upstream-secret", "must-not-leak".parse().unwrap());
-                        if matches!(mode, Mode::Stream | Mode::Slow | Mode::ConflictingUsage) {
+                        if matches!(mode, Mode::Stream | Mode::Slow | Mode::ConflictingUsage | Mode::DuplicateUsage | Mode::CombinedUsage) {
                             res.headers_mut().insert("trailer", relay::USAGE_HEADER.parse().unwrap());
                         }
                         if mode == Mode::ConflictingUsage {
                             res.headers_mut().insert(relay::USAGE_HEADER, "prompt=1,completion=1,model=other".parse().unwrap());
                         }
-                        if mode == Mode::HeaderUsage {
+                        if matches!(mode, Mode::HeaderUsage | Mode::DuplicateUsage) {
                             res.headers_mut().insert(relay::USAGE_HEADER, usage.parse().unwrap());
+                        }
+                        if mode == Mode::CombinedUsage {
+                            res.headers_mut().insert(relay::USAGE_HEADER, format!("{usage}, {usage}").parse().unwrap());
                         }
                         Ok::<_, Infallible>(res)
                     }
@@ -242,6 +247,37 @@ async fn streams_ciphertext_unchanged_and_settles_from_trailer() {
 }
 
 #[tokio::test]
+async fn reservation_and_upstream_share_the_clamped_output_cap() {
+    let e = env(Mode::Stream, true, None).await;
+    let health: Value = e.http.get(format!("{}/health", e.base)).send().await.unwrap().json().await.unwrap();
+    assert_eq!(health["admission_minimum"]["pico_usd"], tariff().reservation().unwrap().to_string());
+    for (requested, enforced) in [(32_i64, 32), (i64::MAX, 4096)] {
+        let call = Uuid::new_v4();
+        e.infer(call, CIPHERTEXT, &e.agent).header("x-tinfoil-max-output-tokens", requested.to_string())
+            .send().await.unwrap().bytes().await.unwrap();
+        let receipt = e.wait_state(call, "settled").await;
+        let mut t = tariff();
+        t.max_output_tokens = enforced;
+        assert_eq!(receipt["hold"]["pico_usd"], t.reservation().unwrap().to_string());
+        assert_eq!(e.seen.last_headers.lock().unwrap().as_ref().unwrap()["x-tinfoil-max-output-tokens"], enforced.to_string().as_str());
+    }
+}
+
+#[tokio::test]
+async fn blocked_forwarding_queue_is_bounded_by_call_deadline() {
+    let port = fake_upstream(Mode::Stream, Arc::new(Seen::default())).await;
+    let req = http::Request::post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        .body(http_body_util::Full::new(Bytes::new())).unwrap();
+    let res = relay::send(&relay::client(true, true), req).await.ok().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    tx.send(Ok(Bytes::new())).await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(2), relay::pump(
+        res.body, Ok(None), tx, Duration::from_secs(1), 1024, Duration::from_millis(100)
+    )).await.unwrap();
+    assert_eq!(result.failure, Some("downstream_timeout"));
+}
+
+#[tokio::test]
 async fn non_streaming_header_usage_settles() {
     let e = env(Mode::HeaderUsage, true, None).await;
     let call = Uuid::new_v4();
@@ -302,7 +338,7 @@ async fn insufficient_credit_is_refused_before_upstream() {
     assert_eq!(res.status(), 402);
     let v: Value = res.json().await.unwrap();
     assert_eq!(v["error"], "insufficient_credit");
-    assert_eq!(v["minimum"]["pico_usd"], t.hold().unwrap().to_string());
+    assert_eq!(v["minimum"]["pico_usd"], t.reservation().unwrap().to_string());
     assert_eq!(v["topup_options_usd_cents"], serde_json::json!([2500, 5000]));
     assert_eq!(e.seen.requests.load(Ordering::SeqCst), 0);
 }
@@ -534,6 +570,28 @@ async fn signed_trial_allocations_are_test_only_idempotent_and_account_scoped() 
     let projection = ledger::projection(&e.pool, e.payer.account).await.unwrap();
     assert_eq!(projection["trial"]["pico_usd"], "20999946000000");
     assert_eq!(ledger::audit(&e.pool).await.unwrap()["ok"], true);
+}
+
+#[tokio::test]
+async fn repeated_header_and_trailer_settle_once_and_release_the_hold() {
+    for mode in [Mode::DuplicateUsage, Mode::CombinedUsage] {
+        let e = env(mode, true, None).await;
+        let call = Uuid::new_v4();
+        let response = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
+        assert!(response.headers().get(relay::USAGE_HEADER).is_none());
+        assert_eq!(response.bytes().await.unwrap().as_ref(), CHUNKS.concat().as_slice());
+        let receipt = e.wait_state(call, "settled").await;
+        assert_eq!(receipt["charge"]["pico_usd"], "54000000");
+        assert_eq!(receipt["hold"]["pico_usd"], tariff().reservation().unwrap().to_string());
+        let entries: (i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE kind='hold_release'), count(*) FILTER (WHERE kind='charge')
+             FROM ledger_entries WHERE call_id=$1"
+        ).bind(call).fetch_one(&e.pool).await.unwrap();
+        assert_eq!(entries, (1, 1));
+        let projection = ledger::projection(&e.pool, e.payer.account).await.unwrap();
+        assert_eq!(projection["held"]["open_calls"], 0);
+        assert_eq!(ledger::audit(&e.pool).await.unwrap()["ok"], true);
+    }
 }
 
 #[tokio::test]

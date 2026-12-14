@@ -1,7 +1,8 @@
 mod common;
 
 use ambulando_ai::ledger::{self, AdmitRequest, LedgerError, Outcome};
-use ambulando_ai::money::{ADMISSION_MIN, PICO_PER_CENT};
+use ambulando_ai::money::PICO_PER_CENT;
+const FIXTURE_HOLD: i64 = 131_072 * 300_000 + 4096 * 1_200_000;
 use chrono::{Duration, Utc};
 use common::*;
 use serde_json::json;
@@ -23,7 +24,8 @@ async fn concurrent_admission_never_oversubscribes_the_gate() {
     let agent = npub(&nostr::key::Keys::generate());
     let g = grant(&pool, &p, &agent).await;
     purchased(&pool, p.account, 2500, "stripe:cs_1:topup").await;
-    // USD 25 / USD 0.21 = 119 concurrent admissions.
+    // Leave exactly five reservations plus change by reversing the rest.
+    ledger::reverse(&pool, "reversal", "stripe:cs_1:topup", 2475, "allocator").await.unwrap();
     let mut handles = vec![];
     for _ in 0..140 {
         let (pool, agent) = (pool.clone(), agent.clone());
@@ -35,10 +37,10 @@ async fn concurrent_admission_never_oversubscribes_the_gate() {
             ok += 1;
         }
     }
-    assert_eq!(ok, 119);
+    assert_eq!(ok, 5);
     let avail = available(&pool, p.account).await;
-    assert_eq!(avail, 2500 * PICO_PER_CENT - 119 * ADMISSION_MIN);
-    assert!(avail < ADMISSION_MIN && avail >= 0);
+    assert_eq!(avail, 25 * PICO_PER_CENT - 5 * FIXTURE_HOLD);
+    assert!(avail < FIXTURE_HOLD && avail >= 0);
     assert_eq!(ledger::audit(&pool).await.unwrap()["ok"], true);
 }
 
@@ -50,7 +52,7 @@ async fn below_gate_and_zero_block_with_topup_offer() {
     let agent = npub(&nostr::key::Keys::generate());
     let g = grant(&pool, &p, &agent).await;
     match ledger::admit(&pool, req(Uuid::new_v4(), g, &agent)).await {
-        Err(LedgerError::InsufficientCredit { available, required: ADMISSION_MIN }) => assert_eq!(available, 0),
+        Err(LedgerError::InsufficientCredit { available, required: FIXTURE_HOLD }) => assert_eq!(available, 0),
         other => panic!("expected insufficient credit, got {:?}", other.err()),
     }
     let proj = ledger::projection(&pool, p.account).await.unwrap();
@@ -127,7 +129,7 @@ async fn uncertain_usage_stays_pending_with_hold_until_reviewed() {
         // Not releasable as unsent once dispatched.
         assert!(ledger::release_undispatched(&pool, c, "x").await.is_err());
     }
-    assert_eq!(available(&pool, p.account).await, 2500 * PICO_PER_CENT - 5 * ADMISSION_MIN);
+    assert_eq!(available(&pool, p.account).await, 2500 * PICO_PER_CENT - 5 * FIXTURE_HOLD);
     let pending = ledger::pending_calls(&pool).await.unwrap();
     assert_eq!(pending.len(), 5);
     let id: Uuid = pending[0]["call_id"].as_str().unwrap().parse().unwrap();
@@ -157,7 +159,7 @@ async fn duplicate_call_id_never_redispatches() {
     for h in handles {
         assert!(matches!(h.await.unwrap(), Err(LedgerError::CallReplayed(_))));
     }
-    assert_eq!(available(&pool, p.account).await, 2500 * PICO_PER_CENT - ADMISSION_MIN);
+    assert_eq!(available(&pool, p.account).await, 2500 * PICO_PER_CENT - FIXTURE_HOLD);
 }
 
 #[tokio::test]
@@ -237,7 +239,7 @@ async fn startup_recovery_releases_undispatched_and_marks_dispatched_pending() {
     assert_eq!(ledger::recover(&pool).await.unwrap(), (1, 1));
     assert_eq!(ledger::call_receipt(&pool, held).await.unwrap()["state"], "released");
     assert_eq!(ledger::call_receipt(&pool, sent).await.unwrap()["state"], "pending_reconcile");
-    assert_eq!(available(&pool, p.account).await, 2500 * PICO_PER_CENT - ADMISSION_MIN);
+    assert_eq!(available(&pool, p.account).await, 2500 * PICO_PER_CENT - FIXTURE_HOLD);
     assert_eq!(ledger::audit(&pool).await.unwrap()["ok"], true);
 }
 
@@ -399,4 +401,131 @@ async fn legacy_activation_without_known_limits_cannot_admit() {
     let request = AdmitRequest { model: &t.model, ..req(Uuid::new_v4(), g, &agent) };
     assert!(matches!(ledger::admit(&pool, request).await, Err(LedgerError::ModelNotPriced)));
     assert_eq!(available(&pool, p.account).await, 2500 * PICO_PER_CENT);
+}
+
+#[tokio::test]
+async fn unlimited_binds_to_personal_payer_and_never_spends_lots() {
+    let pool = fresh_db().await;
+    install_tariff(&pool).await;
+    let owner = ledger::UNLIMITED_OWNER;
+    let agent = npub(&nostr::key::Keys::generate());
+    let account = ledger::ensure_account(&pool, "person", owner, &[]).await.unwrap();
+    let workspace = ledger::ensure_account(&pool, "workspace", owner, &[owner.into()]).await.unwrap();
+    let grant_for = |account_id| ledger::create_grant(&pool, ledger::NewGrant {
+        grant_id: Uuid::new_v4(), account_id, payer_npub: owner.into(), agent_npub: agent.clone(),
+        workspace_id: None, expires_at: None, evidence: json!({}),
+    });
+    let id = |v: serde_json::Value| Uuid::parse_str(v["grant_id"].as_str().unwrap()).unwrap();
+    let g = id(grant_for(account).await.unwrap());
+    let wg = id(grant_for(workspace).await.unwrap());
+    let projection = ledger::projection(&pool, account).await.unwrap();
+    assert_eq!(projection["unlimited"], true);
+    assert_eq!(projection["admission"]["minimum"]["pico_usd"], "0");
+    assert_eq!(projection["admission"]["state"], "ok");
+    assert_eq!(ledger::projection(&pool, workspace).await.unwrap()["unlimited"], false);
+    assert!(matches!(ledger::admit(&pool, req(Uuid::new_v4(), wg, &agent)).await, Err(LedgerError::InsufficientCredit { .. })));
+    assert!(matches!(ledger::admit(&pool, req(Uuid::new_v4(), g, owner)).await, Err(LedgerError::GrantInvalid(_))));
+    let states = ledger::agent_status(&pool, &agent).await.unwrap();
+    let active = states["grants"].as_array().unwrap().iter().find(|v| v["grant_id"] == g.to_string()).unwrap();
+    assert_eq!(active["unlimited"], true);
+    assert_eq!(active["available_at_least_gate"], true);
+    let usage = "prompt=100,completion=20,model=gpt-oss-120b,cost_usd=0.000027";
+    for reviewed in [false, true] {
+        if reviewed {
+            purchased(&pool, account, 2500, "retained").await;
+        }
+        let call = Uuid::new_v4();
+        ledger::admit(&pool, req(call, g, &agent)).await.unwrap();
+        ledger::mark_dispatched(&pool, call).await.unwrap();
+        if reviewed {
+            ledger::finish(&pool, call, None, Some(200), None).await.unwrap();
+            ledger::resolve(&pool, call, "admin", "settle", Some(usage), "review").await.unwrap();
+        } else {
+            assert!(matches!(ledger::finish(&pool, call, Some(usage), Some(200), None).await.unwrap(), Outcome::Settled { charge: 0 }));
+        }
+        let r = ledger::call_receipt(&pool, call).await.unwrap();
+        assert_eq!(r["hold"]["pico_usd"], "0");
+        assert_eq!(r["charge"]["pico_usd"], "0");
+        assert_eq!(r["provider_cost_signal_usd"], "0.000027");
+        assert!(matches!(ledger::admit(&pool, req(call, g, &agent)).await, Err(LedgerError::CallReplayed(_))));
+    }
+    ledger::revoke_grant(&pool, g, owner, json!({})).await.unwrap();
+    assert!(matches!(ledger::admit(&pool, req(Uuid::new_v4(), g, &agent)).await, Err(LedgerError::GrantInvalid("grant_revoked"))));
+    let after = ledger::projection(&pool, account).await.unwrap();
+    assert_eq!(after["purchased"]["pico_usd"], (2500 * PICO_PER_CENT).to_string());
+    assert_eq!(after["debt"]["pico_usd"], "0");
+    let audit = ledger::audit(&pool).await.unwrap();
+    assert_eq!(audit["ok"], true);
+    assert_eq!(audit["unlimited_accounts"], 1);
+    assert_eq!(audit["unlimited_settlements"], 2);
+    assert_eq!(audit["unlimited_metered_pico_usd"], "108000000");
+    let operator: serde_json::Value = sqlx::query_scalar(include_str!("../src/operator.sql"))
+        .bind(Option::<Uuid>::None).fetch_one(&pool).await.unwrap();
+    assert_eq!(operator["total"]["retail"], "0");
+    assert_eq!(operator["total"]["wholesale"], "54000000");
+    assert_eq!(operator["total"]["mismatches"], 0);
+    let usage: serde_json::Value = sqlx::query_scalar(include_str!("../src/customer.sql"))
+        .bind(owner).bind(Option::<i64>::None).bind(10i64).bind(owner).fetch_one(&pool).await.unwrap();
+    assert_eq!(usage["unlimited"], true);
+    assert_eq!(usage["models"][0]["tokens"], 240);
+    assert_eq!(usage["models"][0]["spend"], "0");
+}
+
+#[tokio::test]
+async fn review_reuses_only_supported_historical_cached_receipts() {
+    let pool = fresh_db().await;
+    let p = payer(&pool).await;
+    let agent = npub(&nostr::key::Keys::generate());
+    let g = grant(&pool, &p, &agent).await;
+    purchased(&pool, p.account, 2500, "original").await;
+    let t = proposed(include_str!("../tariffs/tinfoil-gpt-oss-120b-2026-12-10.json"));
+    ledger::create_tariff(&pool, &t, "fixture", "test").await.unwrap();
+    ledger::activate_tariff(&pool, MODEL, Some(&t.id), "test").await.unwrap();
+    assert_eq!(ledger::admission_minimum(&pool).await.unwrap(), 49_152_000_000);
+    for (reason, cost, expected) in [
+        ("cached_tokens_without_cached_tariff", "0.000027", true),
+        ("cached_tokens_without_cached_tariff", "0.000071", false),
+        ("ambiguous_usage", "0.000027", false),
+    ] {
+        let c = Uuid::new_v4();
+        ledger::admit(&pool, req(c, g, &agent)).await.unwrap();
+        ledger::mark_dispatched(&pool, c).await.unwrap();
+        let raw = format!("prompt=100,completion=20,model=gpt-oss-120b,cached_prompt_tokens=90,uncached_prompt_tokens=10,cost_usd={cost}");
+        ledger::finish(&pool, c, Some(&raw), Some(200), Some(reason)).await.unwrap();
+        let r = ledger::resolve(&pool, c, "admin", "settle", None, "original receipt").await;
+        assert_eq!(r.is_ok(), expected);
+        if expected {
+            assert_eq!(r.unwrap()["charge"]["pico_usd"], "54000000");
+            assert!(ledger::resolve(&pool, c, "admin", "settle", None, "replayed").await.is_err());
+        } else {
+            assert_eq!(ledger::call_receipt(&pool, c).await.unwrap()["state"], "pending_reconcile");
+        }
+    }
+    assert_eq!(ledger::audit(&pool).await.unwrap()["ok"], true);
+}
+
+#[tokio::test]
+async fn lower_output_budget_is_frozen_and_cannot_hide_a_provider_overrun() {
+    let pool = fresh_db().await;
+    install_tariff(&pool).await;
+    let p = payer(&pool).await;
+    let agent = npub(&nostr::key::Keys::generate());
+    let g = grant(&pool, &p, &agent).await;
+    purchased(&pool, p.account, 2500, "bounded").await;
+    ledger::reverse(&pool, "refund", "bounded", 2496, "test").await.unwrap();
+    let id = Uuid::new_v4();
+    assert!(matches!(ledger::admit(&pool, req(id, g, &agent)).await, Err(LedgerError::InsufficientCredit { .. })));
+    let a = ledger::admit_with_limit(&pool, req(id, g, &agent), Some(10)).await.unwrap();
+    assert_eq!(a.tariff.max_output_tokens, 10);
+    assert_eq!(available(&pool, p.account).await, 4 * PICO_PER_CENT - 131_072 * 300_000 - 10 * 1_200_000);
+    ledger::mark_dispatched(&pool, id).await.unwrap();
+    let wrong = "prompt=1,completion=11,model=gpt-oss-120b";
+    assert!(matches!(ledger::finish(&pool, id, Some(wrong), Some(200), None).await.unwrap(), Outcome::Pending { .. }));
+    assert!(ledger::resolve(&pool, id, "admin", "settle", Some(wrong), "review").await.is_err());
+    let audit = ledger::audit(&pool).await.unwrap();
+    assert_eq!(audit["pending_reconcile"], 1);
+    assert!(audit["oldest_pending_seconds"].as_i64().is_some());
+    assert_eq!(audit["held_calls"], 0);
+    assert_eq!(audit["dispatched_calls"], 0);
+    assert_eq!(audit["ok"], true);
 }

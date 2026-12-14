@@ -36,16 +36,22 @@ impl Tariff {
         }
     }
 
+    /// Historical exposure including the old admission floor.
     pub fn hold(&self) -> Option<i64> {
+        self.reservation().map(|v| v.max(crate::money::ADMISSION_MIN))
+    }
+
+    /// Current maximum priced exposure. The upstream enforces our per-generation output
+    /// cap. It does not attest a smaller prompt bound, so retain both independent ceilings.
+    pub fn reservation(&self) -> Option<i64> {
         let context = self.context_limit()?;
         let output = i64::from(self.max_output_tokens);
         if !(1..=context).contains(&output) || self.input <= 0 || self.output <= 0 || self.cached_input.is_some_and(|v| v < 0) {
             return None;
         }
-        // Never rely on cache hits, client estimates or a smaller requested cap.
+        // Never rely on cache hits or client estimates. Admission clamps and forwards this cap.
         let input_rate = self.input.max(self.cached_input.unwrap_or(0));
-        let bound = context.checked_mul(input_rate)?.checked_add(output.checked_mul(self.output)?)?;
-        Some(bound.max(crate::money::ADMISSION_MIN))
+        context.checked_mul(input_rate)?.checked_add(output.checked_mul(self.output)?)
     }
 }
 
@@ -56,14 +62,42 @@ pub enum Pricing {
     Uncertain(&'static str),
 }
 
-pub fn parse(raw: &str) -> Result<Usage, &'static str> {
+fn fields(raw: &str) -> Result<BTreeMap<&str, &str>, &'static str> {
+    let mut first = None;
     let mut m = BTreeMap::new();
     for part in raw.split(',') {
         let (k, v) = part.trim().split_once('=').ok_or("malformed_usage")?;
-        if m.insert(k.trim().to_string(), v.trim().to_string()).is_some() {
-            return Err("duplicate_usage_field");
+        if k.trim().is_empty() || v.trim().is_empty() {
+            return Err("malformed_usage");
         }
+        // A proxy can coalesce repeated header lines into one comma-separated
+        // string. Accept only complete copies, never repeated individual fields.
+        if m.contains_key(k.trim()) {
+            if let Some(ref original) = first {
+                if original != &m {
+                    return Err("duplicate_usage_field");
+                }
+                m.clear();
+            } else {
+                first = Some(std::mem::take(&mut m));
+            }
+        }
+        m.insert(k.trim(), v.trim());
     }
+    if first.is_some_and(|original| original != m) {
+        return Err("duplicate_usage_field");
+    }
+    Ok(m)
+}
+
+/// Compare the complete field maps, including any future fields we cannot yet price.
+/// Reordering and whitespace do not change the observation. Never merge partial maps.
+pub fn same_observation(a: &str, b: &str) -> bool {
+    matches!((fields(a), fields(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+pub fn parse(raw: &str) -> Result<Usage, &'static str> {
+    let m = fields(raw)?;
     let int = |k: &str| -> Result<Option<i64>, &'static str> {
         match m.get(k) {
             None => Ok(None),
@@ -78,7 +112,7 @@ pub fn parse(raw: &str) -> Result<Usage, &'static str> {
             return Err("usage_total_mismatch");
         }
     }
-    let model = m.get("model").filter(|v| !v.is_empty()).ok_or("missing_model")?.clone();
+    let model = m.get("model").filter(|v| !v.is_empty()).ok_or("missing_model")?.to_string();
     Ok(Usage {
         prompt,
         completion,
@@ -86,8 +120,8 @@ pub fn parse(raw: &str) -> Result<Usage, &'static str> {
         uncached_prompt: int("uncached_prompt_tokens")?,
         model,
         web_search_calls: int("web_search_calls")?,
-        other_cost_usd: m.get("other_cost_usd").cloned(),
-        cost_usd: m.get("cost_usd").cloned(),
+        other_cost_usd: m.get("other_cost_usd").map(|s| s.to_string()),
+        cost_usd: m.get("cost_usd").map(|s| s.to_string()),
     })
 }
 
@@ -129,6 +163,14 @@ pub fn price(u: &Usage, t: &Tariff) -> Pricing {
     let cached_rate = if cached > 0 {
         match t.cached_input {
             Some(r) => r,
+            // This frozen tariff predates the explicit flat input rate for GPT-OSS.
+            // Require independent, exact confirmation of full-prompt wholesale cost.
+            // Never derive a retail charge from the provider's USD signal.
+            None if t.id == "gpt-oss-120b_tinfoil-list-2026-12-10_x2"
+                && t.model == "gpt-oss-120b"
+                && t.input == 300_000 && t.output == 1_200_000 && t.max_output_tokens == 8192
+                && u.cost_usd.as_deref().and_then(crate::money::parse_usd)
+                    == Some(u.prompt * 150_000 + u.completion * 600_000) => t.input,
             None => return Pricing::Uncertain("cached_tokens_without_cached_tariff"),
         }
     } else {
@@ -161,6 +203,43 @@ mod tests {
         tariff = t();
         tariff.model = "unknown".into();
         assert_eq!(tariff.hold(), None);
+    }
+
+    #[test]
+    fn coalesced_metrics_must_repeat_the_entire_map() {
+        let raw = "prompt=3,completion=2,total=5,model=gpt-oss-120b,cost_usd=0.00000165";
+        let reordered = "model=gpt-oss-120b,cost_usd=0.00000165,prompt=3,completion=2,total=5";
+        assert_eq!(parse(&format!("{raw}, {reordered},{raw}")), parse(raw));
+        for invalid in [
+            format!("{raw},prompt=3"),
+            format!("{raw},{raw},model=gpt-oss-120b"),
+            format!("{raw},{}", raw.replace("165", "166")),
+            format!("{raw},{}", raw.replace("total=5,", "")),
+        ] {
+            assert_eq!(parse(&invalid), Err("duplicate_usage_field"));
+        }
+    }
+
+    #[test]
+    fn historical_flat_input_requires_exact_tariff_and_cost_evidence() {
+        let mut tariff = t();
+        tariff.id = "gpt-oss-120b_tinfoil-list-2026-12-10_x2".into();
+        tariff.cached_input = None;
+        tariff.max_output_tokens = 8192;
+        assert_eq!(tariff.reservation(), Some(49_152_000_000));
+        let u = parse("prompt=100,completion=20,model=gpt-oss-120b,cached_prompt_tokens=90,uncached_prompt_tokens=10,cost_usd=0.000027").unwrap();
+        assert_eq!(price(&u, &tariff), Pricing::Charge(54_000_000));
+        let unresolved = Pricing::Uncertain("cached_tokens_without_cached_tariff");
+        for cost in [None, Some("0.000026999999"), Some("0.000027000001"), Some("nan")] {
+            let mut changed = u.clone();
+            changed.cost_usd = cost.map(String::from);
+            assert_eq!(price(&changed, &tariff), unresolved);
+        }
+        tariff.input += 1;
+        assert_eq!(price(&u, &tariff), unresolved);
+        tariff.input -= 1;
+        tariff.id.push('x');
+        assert_eq!(price(&u, &tariff), unresolved);
     }
 
     #[test]

@@ -142,7 +142,7 @@ async fn health(State(st): State<Shared>) -> Response {
     let db = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM _sqlx_migrations WHERE success").fetch_one(&st.pool).await;
     let ok = db.is_ok();
     let body = json!({"ok": ok, "service": "ambulando-ai", "build": st.build, "database": ok, "migrations": db.unwrap_or(0),
-                      "relay_enabled": st.config.tinfoil_api_key.is_some(), "payment_mode": st.config.payment_mode, "admission_minimum": money::amount(money::ADMISSION_MIN)});
+                      "relay_enabled": st.config.tinfoil_api_key.is_some(), "payment_mode": st.config.payment_mode, "admission_minimum": money::amount(ledger::admission_minimum(&st.pool).await.unwrap_or(money::ADMISSION_MIN))});
     (if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE }, Json(body)).into_response()
 }
 
@@ -333,8 +333,8 @@ async fn infer(State(st): State<Shared>, method: Method, uri: Uri, headers: Head
     let digest = auth::sha256_hex(&body);
     let _permits = permits(&st, &v.npub)?;
 
-    let admitted = ledger::admit(&st.pool, ledger::AdmitRequest { call_id, grant_id, agent_npub: &v.npub, model: &model, upstream_host: &host, path: &path, ciphertext_sha256: &digest }).await?;
-    let max_out = requested_max.map(|m| m.min(admitted.tariff.max_output_tokens as i64)).unwrap_or(admitted.tariff.max_output_tokens as i64);
+    let admitted = ledger::admit_with_limit(&st.pool, ledger::AdmitRequest { call_id, grant_id, agent_npub: &v.npub, model: &model, upstream_host: &host, path: &path, ciphertext_sha256: &digest }, requested_max).await?;
+    let max_out = admitted.tariff.max_output_tokens;
 
     let mut req = http::Request::post(format!("{origin}{path}"));
     {
@@ -385,7 +385,7 @@ async fn infer(State(st): State<Shared>, method: Method, uri: Uri, headers: Head
     // enclave-hosted router sealed the error; other client errors qualify only when no enclave nonce is present.
     let rejected_before_enclave = relay::UNBILLED_AUTH_REJECTIONS.contains(&status.as_u16())
         || (relay::UNBILLED_REJECTIONS.contains(&status.as_u16()) && !res.headers.contains_key("ehbp-response-nonce"));
-    let header_usage = relay::single_header(&res.headers, relay::USAGE_HEADER).map(|v| v.map(String::from));
+    let header_usage = relay::usage_header(&res.headers);
     let mut out_headers = HeaderMap::new();
     relay::copy_response_headers(&res.headers, &mut out_headers);
     out_headers.insert("x-ambulando-call-id", relay::header_value(&call_id.to_string()));
@@ -580,7 +580,7 @@ async fn customer_report(st: &AppState, owner: &str, page: UsagePage) -> ApiResu
         return Err(LedgerError::BadRequest("Invalid usage page".into()).into());
     }
     let report: Value = sqlx::query_scalar(include_str!("customer.sql"))
-        .bind(owner).bind(page.before).bind(limit)
+        .bind(owner).bind(page.before).bind(limit).bind(ledger::UNLIMITED_OWNER)
         .fetch_one(&st.pool).await.map_err(LedgerError::from)?;
     Ok(([("cache-control","private, no-store")], Json(report)).into_response())
 }

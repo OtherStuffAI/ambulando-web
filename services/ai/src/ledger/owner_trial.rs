@@ -2,7 +2,7 @@
 //! the recipient, amount or idempotency key. A subsequent approval cannot refill the lot.
 use super::*;
 
-const OWNER: &str = "npub1jss47s4fvv6usl7tn6yp5zamv2u60923ncgfea0e6thkza5p7c3q0afmzy";
+const OWNER: &str = UNLIMITED_OWNER;
 const ORIGIN: &str = "https://ambulando-ai.a.otherstuff.ai";
 const SOURCE: &str = "test:owner-trial:v1";
 const ACTOR: &str = "release:owner-trial:v1";

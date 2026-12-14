@@ -170,6 +170,26 @@ pub fn single_header<'a>(h: &'a HeaderMap, name: &str) -> Result<Option<&'a str>
     }
 }
 
+/// This exception to single-header handling is exclusively for provider usage.
+/// Authorization and other security-sensitive headers remain strictly single-valued.
+pub fn usage_header(headers: &HeaderMap) -> Result<Option<String>, ()> {
+    let mut usage = None;
+    merge_usage(&mut usage, headers)?;
+    Ok(usage)
+}
+
+fn merge_usage(usage: &mut Option<String>, headers: &HeaderMap) -> Result<(), ()> {
+    for value in headers.get_all(USAGE_HEADER) {
+        let value = value.to_str().map_err(|_| ())?;
+        match usage {
+            None => *usage = Some(value.to_owned()),
+            Some(first) if crate::usage::same_observation(first, value) => {}
+            Some(_) => return Err(()),
+        }
+    }
+    Ok(())
+}
+
 pub struct Forwarded {
     pub status: StatusCode,
     pub headers: HeaderMap,
@@ -236,10 +256,8 @@ pub async fn pump(
         };
         if frame.is_trailers() {
             if let Ok(t) = frame.into_trailers() {
-                match single_header(&t, USAGE_HEADER) {
-                    Ok(None) => {}
-                    Ok(Some(v)) if r.usage.is_none() => r.usage = Some(v.to_owned()),
-                    _ => r.failure = Some("ambiguous_usage"),
+                if merge_usage(&mut r.usage, &t).is_err() {
+                    r.failure = Some("ambiguous_usage");
                 }
             }
             continue;
@@ -247,9 +265,18 @@ pub async fn pump(
         if let Ok(data) = frame.into_data() {
             r.bytes += data.len() as u64;
             if gone_at.is_none() {
-                if tx.send(Ok(data)).await.is_err() {
-                    r.client_gone = true;
-                    gone_at = Some((Instant::now(), r.bytes));
+                // A connected but stalled downstream must not keep a hold and a
+                // concurrency permit open forever by filling the forwarding queue.
+                match tokio::time::timeout_at(deadline.into(), tx.send(Ok(data))).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => {
+                        r.client_gone = true;
+                        gone_at = Some((Instant::now(), r.bytes));
+                    }
+                    Err(_) => {
+                        r.failure = Some("downstream_timeout");
+                        break;
+                    }
                 }
             } else if let Some((_, at)) = gone_at {
                 if r.bytes - at > drain_max_bytes {
@@ -284,6 +311,26 @@ pub fn header_value(s: &str) -> HeaderValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_matching_usage_fields_can_repeat() {
+        let mut h = HeaderMap::new();
+        let usage = "model=m,prompt=1,completion=2,extra=x";
+        h.append(USAGE_HEADER, header_value(usage));
+        h.append(USAGE_HEADER, header_value("extra=x, completion=2,prompt=1,model=m"));
+        assert!(single_header(&h, USAGE_HEADER).is_err());
+        assert_eq!(usage_header(&h).unwrap().as_deref(), Some(usage));
+        for bad in [
+            "model=m,prompt=1,completion=2,extra=y",
+            "model=m,prompt=1,completion=2",
+            "model=m,prompt=1,completion=2,extra=x,prompt=1",
+            "malformed",
+        ] {
+            let mut conflicting = h.clone();
+            conflicting.append(USAGE_HEADER, header_value(bad));
+            assert!(usage_header(&conflicting).is_err());
+        }
+    }
+
     #[test]
     fn enclave_url_parsing() {
         assert_eq!(enclave_host("https://inference.tinfoil.sh").as_deref(), Some("inference.tinfoil.sh"));

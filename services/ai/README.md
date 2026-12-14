@@ -4,24 +4,34 @@ Rust service for managed Tinfoil inference: a ciphertext-only EHBP relay and the
 
 - Language/runtime: Rust (axum, tokio, sqlx/Postgres, hyper/rustls). NIP-98 verification uses the rust-nostr `nostr` crate.
 - Money: BIGINT pico-USD retail; append-only `ledger_entries` (database triggers reject UPDATE/DELETE); immutable tariffs.
-- Admission: model-specific hold under an account row lock with a USD 0.21 floor, settlement from Tinfoil `X-Tinfoil-Usage-Metrics` under the call's frozen tariff; uncertainty stays `pending_reconcile`.
+- Admission: model-specific hold under an account row lock without a fixed floor, settlement from Tinfoil `X-Tinfoil-Usage-Metrics` under the call's frozen tariff; uncertainty stays `pending_reconcile`.
 
 ## Model holds
 
-The AI Postgres ledger reserves credit against the payer shared by all of their agents. No migration or new credit source is needed. The account and agent status checks retain the 21¢ floor. Use the tariff or HTTP 402 `minimum.pico_usd` for the exact model requirement.
+The AI Postgres ledger reserves credit against the payer shared by all of their agents. No migration or new credit source is needed. Account and agent status use the lowest active reservation. The designated unlimited personal payer still needs a valid agent grant and a priced model. New calls for that payer reserve zero and record usage without drawing down credit. Use the tariff or HTTP 402 `minimum.pico_usd` for the exact model requirement.
 
-For a single generation reserve the larger of 21¢ and the full context ceiling at the higher of cached and regular input rates plus the full tariff output cap at the output rate. This deliberately allows for the two maxima independently. A lower client cap only reduces the forwarded limit. Unknown models, unsafe rates or limits and integer overflow prevent activation and admission.
+For a single generation reserve the full context ceiling at the higher of cached and regular input rates plus the enforced output cap at the output rate. This deliberately allows for the two maxima independently. A lower requested cap reduces the reservation and the relay sets the same enforced output header for the upstream request. Unknown models, unsafe rates or limits and integer overflow prevent activation and admission.
 
 | Model | Prompt ceiling | Output policy | Fixture hold in USD |
 |---|---:|---:|---:|
-| GPT-OSS 120B | 131,072 | 8,192 | 0.21 |
+| GPT-OSS 120B | 131,072 | 8,192 | 0.049152 |
 | DeepSeek V4.1 Flash | 1,048,576 | 8,192 | 1.282048 |
 | GLM-5.3 | 1,048,576 | 8,192 | 3.8690816 |
 | Kimi K3.1 Pro | 1,048,576 | 8,192 | 8.716288 |
 
-The three larger-model files in `tariffs/` are inactive proposals at twice [Tinfoil list prices](https://tinfoil.sh/pricing), including cached input. The [catalog](https://docs.tinfoil.sh/models/catalog) labels windows 131K and 1M. The binary ceilings above are conservative interpretations. The output cap is a local policy choice. Recheck IDs, windows, pricing and upstream controls before activation. Files have no effect on startup.
+The retail tariff files in `tariffs/` use twice [Tinfoil list prices](https://tinfoil.sh/pricing), including cached input. The [catalog](https://docs.tinfoil.sh/models/catalog) labels windows 131K and 1M. The binary ceilings above are conservative interpretations. The output cap is a local policy choice. Recheck IDs, windows, pricing and upstream controls before activation. Files have no effect on startup.
 
 Settlement uses the original tariff and provider usage. Cached tokens count once within the prompt. Without a cache breakdown the entire prompt is billed at regular input. Conflicting metrics, inconsistent splits, unsupported fees, model mismatches and out-of-bounds usage retain the hold for evidence-backed reconciliation. Never substitute another model's tariff. Expiry and reversals during dispatch can still leave debt.
+
+### Repeated observations and cached inputs
+
+The relay consumes the [provider usage metadata](https://docs.tinfoil.sh/guides/proxy-server) in headers and trailers. Matching copies settle once, even when a proxy folds repeated lines together. All fields including unknown ones must agree after trimming whitespace and ignoring field order. A partial copy, conflict, invalid count or missing observation leaves a reason on the receipt for operator review. Streaming and downstream backpressure are bounded by the call deadline. A successful settlement releases the hold and records the charge atomically.
+
+Install and activate `tariffs/tinfoil-gpt-oss-120b-2026-12-14.json` for GPT-OSS. The [price list](https://tinfoil.sh/pricing) has one GPT-OSS input rate and [prompt caching](https://docs.tinfoil.sh/sdk/prompt-caching) describes a cache count within that input. Provider cost signals corroborate billing the entire prompt once. The new tariff makes equal retail rates explicit. For the exact 2026-12-10 GPT-OSS tariff only, flat pricing of a cached prompt requires the reported USD cost to match the list-rate input and output calculation exactly. Keep all other missing cache rates unresolved.
+
+For an administrator-reviewed pending HTTP 200 from that historical GPT-OSS tariff with reason `cached_tokens_without_cached_tariff`, submitting `settle` with evidence and no usage string reuses the stored original metrics. A conflicting header/trailer case cannot use this recovery path. Review the provider records before resolving each exception. Never reconstruct individual charges from a bucket total.
+
+The 2× retail multiplier applies independently of the reservation. It implies a 50% gross margin on list-rate tokens before hosting, fees, discounts and unpriced exceptions. It does not establish realized margin. Compare reconciled charges and supplier invoices before changing prices.
 
 ### Encrypted upstream risk
 
@@ -35,7 +45,7 @@ TINFOIL_API_KEY=… ALLOCATOR_NPUBS=npub1… ADMIN_NPUBS=npub1… PAYMENT_MODE=t
 cargo run --release
 ```
 
-Optional: `TINFOIL_UPSTREAM_HOSTS` (default `inference.tinfoil.sh`), `TINFOIL_ATC_HOST` (default `atc.tinfoil.sh`), `ROUTER_HOST_TTL_SECS`, `MAX_REQUEST_BYTES`, `DRAIN_TIMEOUT_SECS`, `DRAIN_MAX_BYTES`, `CALL_TIMEOUT_SECS`, `MAX_CONCURRENT_PER_AGENT`, `MAX_CONCURRENT_GLOBAL`, `PORT`. Without `TINFOIL_API_KEY` the relay answers 503 while ledger routes keep working. Tariffs are installed and activated by an administrator (`POST /admin/v1/tariffs`, `/admin/v1/tariffs/activate`); there are no built-in prices. The proposed first tariff with its primary-source evidence is `tariffs/tinfoil-gpt-oss-120b-2026-12-10.json` (retail = 2 × Tinfoil list price; worst-case single call stays below the USD 0.21 gate). Install/activate it with `scripts/admin.ts` using the operator's administrator key.
+Optional: `TINFOIL_UPSTREAM_HOSTS` (default `inference.tinfoil.sh`), `TINFOIL_ATC_HOST` (default `atc.tinfoil.sh`), `ROUTER_HOST_TTL_SECS`, `MAX_REQUEST_BYTES`, `DRAIN_TIMEOUT_SECS`, `DRAIN_MAX_BYTES`, `CALL_TIMEOUT_SECS`, `MAX_CONCURRENT_PER_AGENT`, `MAX_CONCURRENT_GLOBAL`, `PORT`. Without `TINFOIL_API_KEY` the relay answers 503 while ledger routes keep working. Tariffs are installed and activated by an administrator (`POST /admin/v1/tariffs`, `/admin/v1/tariffs/activate`); there are no built-in prices. Use an authorized administrator signer and verify the active tariff ID and prices in `GET /v1/tariffs`.
 
 On start the service applies migrations, releases never-dispatched holds and moves interrupted dispatched calls to `pending_reconcile`.
 
