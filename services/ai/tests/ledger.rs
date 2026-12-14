@@ -459,7 +459,7 @@ async fn unlimited_binds_to_personal_payer_and_never_spends_lots() {
     assert_eq!(audit["unlimited_accounts"], 1);
     assert_eq!(audit["unlimited_settlements"], 2);
     assert_eq!(audit["unlimited_metered_pico_usd"], "108000000");
-    let operator: serde_json::Value = sqlx::query_scalar(include_str!("../src/operator.sql"))
+    let operator: serde_json::Value = sqlx::query_scalar(ambulando_ai::api::OPERATOR_SQL)
         .bind(Option::<Uuid>::None).fetch_one(&pool).await.unwrap();
     assert_eq!(operator["total"]["retail"], "0");
     assert_eq!(operator["total"]["wholesale"], "54000000");
@@ -487,7 +487,7 @@ async fn unlimited_binds_to_personal_payer_and_never_spends_lots() {
     }
     sqlx::query("UPDATE calls SET usage=usage-'cost_usd' WHERE account_id=$1")
         .bind(account).execute(&pool).await.unwrap();
-    let mixed: serde_json::Value = sqlx::query_scalar(include_str!("../src/operator.sql"))
+    let mixed: serde_json::Value = sqlx::query_scalar(ambulando_ai::api::OPERATOR_SQL)
         .bind(Option::<Uuid>::None).fetch_one(&pool).await.unwrap();
     let total = &mixed["total"];
     assert_eq!(total["paid_calls"], 3);
@@ -571,7 +571,7 @@ async fn receipt_comparison_uses_only_settlements_and_never_rounds_missing_costs
     let g = grant(&pool, &p, &agent).await;
     purchased(&pool, p.account, 2500, "receipt-test").await;
     let report = || async {
-        let rows: serde_json::Value = sqlx::query_scalar(include_str!("../src/operator.sql"))
+        let rows: serde_json::Value = sqlx::query_scalar(ambulando_ai::api::OPERATOR_SQL)
             .bind(Option::<Uuid>::None).fetch_one(&pool).await.unwrap();
         rows["total"].clone()
     };

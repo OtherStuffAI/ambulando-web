@@ -629,17 +629,53 @@ async fn web_usage(State(st): State<Shared>, method: Method, uri: Uri, headers: 
     customer_report(&st, &q.owner, UsagePage { before, limit: None }).await
 }
 
+pub const OPERATOR_SQL: &str = concat!(include_str!("operator_rows.sql"), include_str!("operator.sql"));
+const ANALYTICS_SQL: &str = concat!(include_str!("operator_rows.sql"), include_str!("analytics.sql"));
+
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OperatorPage {
-    before: Option<Uuid>,
+#[serde(untagged, deny_unknown_fields)]
+enum OperatorPage {
+    Customers { before: Option<Uuid> },
+    Analytics {
+        analytics: bool,
+        days: Option<i32>,
+        model: Option<String>,
+        owner: Option<String>,
+        agent: Option<String>,
+        status: Option<String>,
+        cursor: Option<String>,
+    },
 }
 
 async fn operator_usage(State(st): State<Shared>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
     let signer = authenticate(&st, &method, &uri, &headers, &body).await?;
     require(&st.config.reporter_npubs, &signer.npub)?;
     let page: OperatorPage = parse_json(&body)?;
-    let report: Value = sqlx::query_scalar(include_str!("operator.sql")).bind(page.before)
+    let query = match page {
+        OperatorPage::Customers { before } => sqlx::query_scalar(OPERATOR_SQL).bind(before),
+        OperatorPage::Analytics { analytics, days, model, owner, agent, status, cursor } => {
+            let days = days.unwrap_or(30);
+            if !analytics || !matches!(days, 0 | 1 | 7 | 30 | 90)
+                || !matches!(status.as_deref(), None | Some("paid" | "waived" | "pending" | "written_off"))
+            {
+                return Err(LedgerError::BadRequest("Invalid analytics filters".into()).into());
+            }
+            let mut stamp = None;
+            let mut id = None;
+            if let Some(token) = cursor {
+                use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+                let invalid = || LedgerError::BadRequest("Invalid cursor".into());
+                let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid())?;
+                let (micros, key) = std::str::from_utf8(&bytes).ok()
+                    .and_then(|s| s.split_once('/')).ok_or_else(invalid)?;
+                stamp = Some(micros.parse().ok().and_then(DateTime::<Utc>::from_timestamp_micros).ok_or_else(invalid)?);
+                id = Some(Uuid::parse_str(key).map_err(|_| invalid())?);
+            }
+            sqlx::query_scalar(ANALYTICS_SQL).bind(days).bind(model).bind(owner)
+                .bind(agent).bind(status).bind(stamp).bind(id)
+        }
+    };
+    let report: Value = query
         .fetch_one(&st.pool).await.map_err(LedgerError::from)?;
     Ok(([("cache-control","private, no-store")], Json(report)).into_response())
 }

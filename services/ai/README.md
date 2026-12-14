@@ -70,3 +70,26 @@ cargo test --lib                       # unit tests
 ```
 
 The script creates a throwaway cluster in a temp directory and removes it on exit. The relay tests use a loopback fake upstream for HTTP plumbing (streaming, trailers, disconnects, replay); they do not prove a real Tinfoil enclave, attestation or EHBP encryption. Those require the on-device Tinfoil SDK against the deployed relay.
+
+### Operator analytics
+
+The existing reporter-only signed `POST /admin/v1/usage` retains the customer report for
+`{}` and `{"before":"<uuid>"}`. To query analytics, sign the exact request body, for example
+
+```json
+{"analytics":true,"days":30,"model":null,"owner":null,"agent":null,"status":null,"cursor":null}
+```
+
+Days defaults to 30. Use 1, 7, 30 or 90 rolling 24-hour periods, or 0 for all time.
+Model, owner reference, agent npub and status are optional exact filters. Status accepts
+`paid`, `waived`, `pending` or `written_off`. Keep filters unchanged when passing
+`next_cursor` back as `cursor`. A null cursor in the response ends pagination.
+
+Each response computes `total`, `models` (keyed by model) and `daily` (UTC day) over the
+full selection. The `requests` array contains up to 25 calls ordered by completion time
+(falling back to creation time) then UUID, both descending. Each query reads a fresh snapshot.
+Input includes cached tokens. Unknown token counts propagate to the corresponding total.
+Only settlements contribute money. Read amounts as signed integer pico-USD strings and
+preserve nulls for unavailable amounts. Missing provider receipts invalidate the affected
+cost and margin. Paid comparisons exclude waivers. The signed binary test runs with
+`bash scripts/test-with-postgres.sh --test analytics`.

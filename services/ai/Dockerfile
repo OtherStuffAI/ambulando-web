@@ -3,7 +3,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY migrations ./migrations
 COPY src ./src
-ARG AMBULANDO_AI_BUILD=2026.12.14.3
+ARG AMBULANDO_AI_BUILD=2026.12.14.5
 ENV AMBULANDO_AI_BUILD=$AMBULANDO_AI_BUILD
 RUN cargo build --release --locked --bin ambulando-ai
 
