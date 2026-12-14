@@ -686,6 +686,8 @@ pub async fn resolve(pool: &PgPool, call: Uuid, admin: &str, resolution: &str, u
 
 // ---------- allocations ----------
 
+pub mod owner_trial;
+
 pub struct Allocation {
     pub source_ref: String,
     pub account_id: Uuid,
@@ -734,10 +736,25 @@ pub async fn allocate(pool: &PgPool, a: Allocation, actor: &str, payment_mode: &
     if a.evidence.get("mode").and_then(Value::as_str) != Some(payment_mode) {
         return Err(LedgerError::BadRequest(format!("evidence.mode must be {payment_mode}")));
     }
+    if a.source_ref.starts_with("test:owner-trial:") {
+        return Err(LedgerError::Forbidden);
+    }
+    apply_allocation(pool, a, actor, None).await
+}
+
+// Shared transaction for validated allocator requests and the release-only owner grant.
+async fn apply_allocation(pool: &PgPool, a: Allocation, actor: &str, owner: Option<&str>) -> LResult<Value> {
     let amount = money::cents_to_pico(a.amount_cents).ok_or_else(|| LedgerError::BadRequest("amount overflow".into()))?;
     let ph = params_hash(&json!({"account": a.account_id, "kind": a.kind, "amount": a.amount_cents, "ps": a.period_start, "pe": a.period_end}));
     let mut tx = pool.begin().await?;
     let debt = lock_account(&mut tx, a.account_id).await?;
+    if let Some(npub) = owner {
+        let matches: bool = sqlx::query_scalar("SELECT owner_kind='person' AND owner_ref=$2 FROM billing_accounts WHERE id=$1")
+            .bind(a.account_id).bind(npub).fetch_one(&mut *tx).await?;
+        if !matches {
+            return Err(LedgerError::Forbidden);
+        }
+    }
     if let Some(r) = sqlx::query("SELECT id, params_hash FROM lots WHERE source_ref=$1").bind(&a.source_ref).fetch_optional(&mut *tx).await? {
         if r.get::<String, _>("params_hash") != ph {
             return Err(LedgerError::Conflict("allocation_conflict"));
