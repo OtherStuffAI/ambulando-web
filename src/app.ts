@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { decodePointer, npubEncode, verifyEvent } from "applesauce-core/helpers";
+import { AiReporter } from "./ai-reporter.ts";
 import { type Config, loadConfig, npubToHex } from "./config.ts";
 import { NstackDb, NstackError } from "./nstack.ts";
 import { ensureSchema } from "./schema.ts";
@@ -47,6 +48,8 @@ export function maskKey(key: string | null): string | null {
 
 export async function createApp(opts: AppOptions = {}) {
   const config = loadConfig(opts.config);
+  const reports = config.aiReportUrl && config.aiReportSecret
+    ? new AiReporter(config.aiReportUrl, config.aiReportSecret) : null;
   let nstack = opts.nstack;
   if (!nstack) {
     if (!config.nstack) throw new Error("NStack is not configured: set NSTACK_URL, NSTACK_OWNER_NPUB, NSTACK_APP_NPUB and NSTACK_APP_NSEC");
@@ -409,6 +412,27 @@ export async function createApp(opts: AppOptions = {}) {
       return json({ received: true });
     }
 
+    if (m === "GET" && (path === "/api/ai/usage" || path === "/api/admin/ai/usage")) {
+      const operator = path === "/api/admin/ai/usage";
+      const user = operator ? (await requireAdmin(req)).user : (await requireUser(req)).user;
+      const viewer = req.headers.get("x-report-viewer");
+      if (viewer !== null && viewer !== user.npub) throw new HttpError(403, "Account changed", "forbidden");
+      const before = url.searchParams.get("before");
+      if ([...url.searchParams.keys()].some(k => k !== "before") || url.searchParams.getAll("before").length > 1 ||
+          (before !== null && !(operator ? /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/ : /^[1-9][0-9]{0,18}$/).test(before))) {
+        throw new HttpError(400, "Invalid page", "bad_request");
+      }
+      if (!reports) throw new HttpError(503, "AI reporting unavailable", "unavailable");
+      try {
+        if (operator) return json(await reports.operatorUsage(before));
+        const report = await reports.usage(user.npub, before);
+        if (report.owner?.kind !== "person" || report.owner.npub !== user.npub) throw new Error("Unexpected owner");
+        return json(report);
+      } catch {
+        throw new HttpError(503, "AI reporting unavailable", "unavailable");
+      }
+    }
+
     if (path.startsWith("/api/admin/")) return admin(req, url);
 
     throw new HttpError(404, "Not found");
@@ -637,7 +661,7 @@ export async function createApp(opts: AppOptions = {}) {
     const url = new URL(req.url);
     try {
       if (url.pathname === "/health") {
-        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7" });
+        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.14.3" });
       }
       if (url.pathname === "/_app/app.css") return new Response(APP_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache" } });
       if (url.pathname === "/_app/client.js") return new Response(await clientBundle(), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });

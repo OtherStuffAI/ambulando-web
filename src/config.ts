@@ -18,6 +18,8 @@ export interface NstackSettings {
 export interface Config {
   /** NStack namespace this site stores everything in. */
   nstack?: NstackSettings;
+  aiReportUrl?: string;
+  aiReportSecret?: string;
   adminNpubs: string[];
   /** hex pubkeys derived from adminNpubs */
   adminPubkeys: Set<string>;
@@ -52,6 +54,9 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
   } : undefined);
   return {
     nstack,
+    aiReportUrl: overrides.aiReportUrl ?? env.AI_REPORT_URL,
+    aiReportSecret: overrides.aiReportSecret ?? env.AI_REPORT_NSEC,
+
     adminNpubs,
     adminPubkeys,
     publicDir: overrides.publicDir ?? new URL("../public", import.meta.url).pathname,

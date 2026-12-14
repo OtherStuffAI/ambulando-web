@@ -148,6 +148,7 @@ export function accountPage(user: PageCtx["user"]) {
   const avatar = user.avatarUrl ? `<img class="profile-avatar" id="profile-avatar" src="${esc(user.avatarUrl)}" alt="" width="64" height="64" referrerpolicy="no-referrer">` : `<span class="profile-avatar profile-avatar-empty" id="profile-avatar" aria-hidden="true">${esc((user.displayName || "?").slice(0, 1).toUpperCase())}</span>`;
   const presets = PRESET_AVATARS.map((g) => `<button class="preset" type="button" data-preset="${esc(presetAvatar(g))}" aria-label="Preset avatar ${esc(g)}"><img src="${esc(presetAvatar(g))}" alt="" width="44" height="44"></button>`).join("");
   return `<section class="wrap section" id="account-root" data-npub="${esc(user.npub)}"><p class="eyebrow">Your account</p><h1>Hello${user.displayName ? ", " + esc(user.displayName) : ""}</h1>
+<div id="ai-usage" class="card" aria-live="polite"></div>
 <div class="two">
 <div class="card form"><h2>Profile</h2><div class="profile-head">${avatar}<p class="muted small" id="profile-sync">Your name and picture sync with your Nostr profile (kind 0).</p></div>
 <form id="profile-form" class="form-inner"><label>Display name<input name="displayName" maxlength="80" value="${esc(user.displayName)}"></label><label>Avatar image URL<input name="avatarUrl" maxlength="500" inputmode="url" placeholder="https://…" value="${user.avatarUrl.startsWith("data:") ? "" : esc(user.avatarUrl)}"></label>
@@ -182,7 +183,7 @@ ${user.hasAgentKey ? `<label class="check"><input type="checkbox" id="cos-regen"
 
 export function adminPage(user: PageCtx["user"]) {
   if (!user?.isAdmin) return `<section class="wrap section narrow"><div class="card form"><p class="eyebrow">Admin</p><h1>Admin sign in</h1><p>Sign in with your Nostr key to continue.${user ? " You are signed in, but not as an admin npub." : ""}</p><button class="btn btn-primary" type="button" data-nostr-login>Sign in with Nostr extension</button><div class="form-error" id="nostr-error" role="alert" hidden></div></div></section>`;
-  return `<section class="wrap section"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Training admin</h1></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><div id="admin-root" aria-live="polite">Loading…</div></section>`;
+  return `<section class="wrap section"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Training admin</h1></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><details class="card"><summary>AI Usage &amp; Billing · All customers</summary><p><a href="https://dash.tinfoil.sh" target="_blank" rel="noopener noreferrer">Compare with Tinfoil dashboard ↗</a></p><div id="operator-usage" data-npub="${esc(user.npub)}" aria-live="polite"></div></details><div id="admin-root" aria-live="polite">Loading…</div></section>`;
 }
 
 export function notFoundPage() {

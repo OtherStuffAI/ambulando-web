@@ -1,3 +1,4 @@
+import { initUsage } from "./usage.ts";
 import { generateSecretKey, getPublicKey } from "applesauce-core/helpers/keys";
 import { npubEncode, nsecEncode } from "applesauce-core/helpers/pointers";
 import { ExtensionSigner } from "applesauce-signers";
@@ -151,6 +152,21 @@ if (complete) {
 }
 
 // ---------- Account ----------
+// Bind pagination to the identity that rendered the page, including admin-to-admin switches.
+function startReport(root: HTMLElement, npub: string, operator = false) {
+  initUsage(root, async path => {
+    const response = await fetch(path, { cache: "no-store", headers: { "x-report-viewer": npub } });
+    if (response.status === 401 || response.status === 403) {
+      root.textContent = "Account changed. Reload this page to view usage.";
+    }
+    if (!response.ok) throw new Error("Report unavailable");
+    return response.json();
+  }, operator);
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) location.reload();
+  });
+}
+
 const accountRoot = $("#account-root");
 let unlockedSk: Uint8Array | null = null;
 let backupBundle: any = null;
@@ -181,6 +197,7 @@ const setAvatar = (url: string) => {
 const profile = $<HTMLFormElement>("#profile-form");
 if (profile && accountRoot) {
   const npub = accountRoot.dataset.npub!;
+  startReport($("#ai-usage")!, npub);
   const needsPassword = () => !(window as any).nostr;
   profile.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -354,6 +371,9 @@ async function fileToAvatar(file: File): Promise<string> {
 }
 
 // ---------- Admin ----------
+const operatorUsage = $("#operator-usage");
+if (operatorUsage) operatorUsage.parentElement!.addEventListener("toggle", () => startReport(operatorUsage, operatorUsage.dataset.npub!, true), { once: true });
+
 const adminRoot = $("#admin-root");
 if (adminRoot) initAdmin(adminRoot);
 
