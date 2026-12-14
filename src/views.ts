@@ -181,9 +181,10 @@ ${user.hasAgentKey ? `<label class="check"><input type="checkbox" id="cos-regen"
 <div class="card" style="margin-top:24px"><h2>Your courses</h2><div id="my-courses" class="muted">Loading…</div></div></section>`;
 }
 
-export function adminPage(user: PageCtx["user"]) {
+export function adminPage(user: PageCtx["user"], usage = false) {
   if (!user?.isAdmin) return `<section class="wrap section narrow"><div class="card form"><p class="eyebrow">Admin</p><h1>Admin sign in</h1><p>Sign in with your Nostr key to continue.${user ? " You are signed in, but not as an admin npub." : ""}</p><button class="btn btn-primary" type="button" data-nostr-login>Sign in with Nostr extension</button><div class="form-error" id="nostr-error" role="alert" hidden></div></div></section>`;
-  return `<section class="wrap section"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Training admin</h1></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><details class="card"><summary>AI Usage &amp; Billing · All customers</summary><div id="operator-usage" data-npub="${esc(user.npub)}" aria-live="polite"></div><p><a href="https://dash.tinfoil.sh" target="_blank" rel="noopener noreferrer">Compare with Tinfoil dashboard ↗</a></p></details><div id="admin-root" aria-live="polite">Loading…</div></section>`;
+  if (usage) return `<section class="usage-page"><h1><a href="/admin">Admin</a> / AI usage</h1><div id="operator-usage" data-npub="${esc(user.npub)}"></div><a href="https://dash.tinfoil.sh" target="_blank" rel="noopener noreferrer">Compare with Tinfoil dashboard ↗</a></section>`;
+  return `<section class="wrap section"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Training admin</h1></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><a class="btn btn-primary" href="/admin/usage">AI Usage &amp; Billing · All customers →</a><div id="admin-root" aria-live="polite">Loading…</div></section>`;
 }
 
 export function notFoundPage() {

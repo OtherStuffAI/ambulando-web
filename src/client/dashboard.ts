@@ -69,16 +69,27 @@ function variance(r: Spend) {
 }
 
 function requestRows(r: Spend, i: number) {
-  return `<tr><td><button data-detail="${i}" aria-expanded="false">${esc(r.model)} <small>${esc(r.at?.slice(5, 16).replace("T", " "))} UTC</small></button></td>
- <td>${usd(r.cost)}<small>${esc(r.status?.replace("_", " "))}</small></td>
- <td>${usd(r.retail)}</td><td>${usd(r.margin)}</td><td>${count(r.input)}</td><td>${count(r.output)}</td></tr>
- <tr hidden><td colspan="6"><div class="bill-detail">
+  const dimension = (key: "model" | "agent" | "owner") => {
+    const v = r[key];
+    const label = v && v.length > 20 ? v.slice(0, 10) + "…" + v.slice(-6) : v;
+    return v
+      ? `<button data-filter="${key}" data-index="${i}" title="${esc(v).replaceAll('"', "&quot;")}">${esc(label)}</button>`
+      : "Unavailable";
+  };
+  return `<tr><td><button data-detail="${i}" aria-expanded="false">${esc(r.at?.slice(0,10))} <span>${esc(r.at?.slice(11,19))}</span></button></td>
+  <td>${dimension("model")}</td><td>${usd(r.cost)}</td><td>${dimension("agent")}</td><td>${dimension("owner")}</td>
+  <td><span class="${r.status === "paid" ? "settled" : "exception"}">${esc(r.status?.replace("_", " "))}</span></td>
+  <td>${count(r.input)}</td><td>${count(r.output)}</td>
+  <td>${usd(r.retail)}</td><td>${usd(r.margin)}</td></tr>
+ <tr hidden><td colspan="10"><div class="bill-detail">
+ <span>Model · ${esc(r.model)}</span><span>Agent · ${esc(r.agent)}</span><span>Customer · ${esc(r.owner)}</span>
+ <span>Provider cost · ${usd(r.cost)}</span><span>Status · ${esc(r.status?.replace("_"," "))}</span>
  <span>Request · ${esc(r.id)}</span><span>${esc(r.at)}</span>
  <span>Debits · ${usd(r.retail)}</span><span>Est. margin · ${usd(r.margin)}</span>
  ${variance(r)}
  <span>Input · ${count(r.input)}</span><span>Output · ${count(r.output)}</span>
  <span>Cached · ${count(r.cached)}</span><span>Tariff · ${esc(r.tariff)}</span>
- ${(["owner", "agent"] as const).map((k) => `<button data-${k}="${i}" ${r[k] ? "" : "disabled"}>Filter ${k === "owner" ? "customer" : "agent"} · ${esc(r[k])}</button>`).join("")}</div></td></tr>`;
+ </div></td></tr>`;
 }
 
 export function dashboard(
@@ -87,9 +98,12 @@ export function dashboard(
   customers: (el: HTMLElement) => void,
 ) {
   root.innerHTML = `<div class="billing">
- <div class="bill-controls"><select aria-label="Rolling period"><option value="1">24 hours</option><option value="7">7 days</option><option selected value="30">30 days</option><option value="90">90 days</option><option value="0">All time</option></select>
+ <div class="bill-tabs">${["Calls", "Models", "Daily", "Summary"].map((v) => `<button data-view="${v}" aria-pressed="${v === "Calls"}">${v}</button>`).join("")}</div>
+ <form class="bill-controls"><input type="search" aria-label="Search calls" maxlength="128" placeholder="Request ID, model, agent or customer">
+ <select aria-label="Rolling period"><option value="1">24 hours</option><option value="7">7 days</option><option selected value="30">30 days</option><option value="90">90 days</option><option value="0">All time</option></select>
  <select aria-label="Status"><option value="">All statuses</option><option value="paid">Paid</option><option value="waived">Waived</option><option value="pending">Pending</option><option value="written_off">Written off</option></select>
- <button data-refresh>Refresh</button></div>
+ <label>From <input type="date"></label><label>To <input type="date"></label>
+ <button type="submit">Apply</button><button type="reset">Reset</button><button type="button" data-refresh>Refresh</button></form>
  <div class="bill-filters"></div><div class="bill-results"></div><div role="status"></div>
  <details><summary>How billing works</summary><p>USD amounts cover settled calls. Calls include pending requests and write-offs. Debits are customer charges. Estimated margin deducts Tinfoil receipt costs, unverified against invoices. Missing costs make affected totals unavailable. Waived calls still incur costs.</p><p>Off 2× counts paid calls differing from twice receipt cost. Variance is paid debits minus twice paid cost. Mismatches compare ledger and call charges. Times use completion or creation in UTC. Daily bars show reported days.</p></details></div>
  <details class="bill-customers"><summary>Customer summary · All time</summary><div></div></details>`;
@@ -121,20 +135,78 @@ export function dashboard(
  <tbody>${sorted.map((m) => `<tr>${visible.map((k) => `<td>${k === "model" ? `<button data-model="${models.indexOf(m)}">${esc(m.model)}</button>` : money.has(k) ? (unsettled(m) ? "—" : usd(String(m[k]))) : count(m[k] as number | null)}</td>`).join("")}</tr>`).join("")}</tbody>`;
   }
 
+  let view = "Calls",
+    order = "at",
+    direction = "desc";
+  const form = ui.querySelector("form")!;
+  const [search, from, to] = Array.from(form.querySelectorAll("input"));
+  let pages: string[] = [];
+  let query = "";
+  let report: Report | undefined;
+  const headers = {
+    at: "Time · UTC",
+    model: "Model",
+    cost: "Provider cost",
+    agent: "Agent",
+    owner: "Customer",
+    status: "Status",
+    input: "Input",
+    output: "Output",
+    retail: "Debit",
+    margin: "Est. margin",
+  };
+
   function draw(r: Report) {
+    message.textContent = "";
+    requests = r.requests;
+    cursor = r.next_cursor;
+    if (view === "Calls") {
+      const start = pages.length * 25;
+      const heading = Object.entries(headers)
+        .map(([k, label]) => {
+          if (["model", "agent", "owner", "status"].includes(k))
+            return `<th>${label}</th>`;
+          const active = order === k;
+          return `<th aria-sort="${active ? (direction === "asc" ? "ascending" : "descending") : "none"}"><button data-order="${k}">${label} ${active ? (direction === "asc" ? "↑" : "↓") : "↕"}</button></th>`;
+        })
+        .join("");
+      results.innerHTML = `<div class="bill-nav"><span>${requests.length ? start + 1 + "–" + (start + requests.length) + " of " + count(r.total.calls) + " calls" : "No matching calls"} · USD</span>
+      <button data-default>Reset sort</button><button data-prev ${pages.length ? "" : "disabled"}>Previous</button><button data-next ${cursor ? "" : "disabled"}>Next</button></div>
+      <div class="bill-scroll" tabindex="0"><table aria-label="Calls" class="calls"><thead><tr>${heading}</tr></thead><tbody>${requests.map(requestRows).join("")}</tbody></table></div>`;
+      return;
+    }
+    if (view === "Daily") {
+      const fields = keys.slice(1) as (keyof Day & Column)[];
+      results.innerHTML = r.daily.length
+        ? `<div class="bill-scroll" tabindex="0"><table aria-label="Daily"><thead><tr><th>Day · UTC</th>${fields.map((k) => `<th>${columns[k]}</th>`).join("")}</tr></thead>
+      <tbody>${[...r.daily]
+        .sort((a, b) => b.day.localeCompare(a.day))
+        .map(
+          (d) =>
+            `<tr><td>${esc(d.day)}</td>${fields.map((k) => `<td>${money.has(k) ? (unsettled(d) ? "—" : usd(String(d[k]))) : count(d[k] as number | null)}</td>`).join("")}</tr>`,
+        )
+        .join("")}</tbody></table></div>`
+        : "No matching calls";
+      return;
+    }
     const t = r.total;
     models = r.models;
+    if (view === "Models") {
+      results.innerHTML = ` <h3>Models <small>Tap to filter</small><select aria-label="Model metric">${keys
+        .slice(2)
+        .map(
+          (k) =>
+            `<option value="${k}" ${k === metric ? "selected" : ""}>${columns[k]}</option>`,
+        )
+        .join("")}</select></h3>
+ ${models.length ? '<div class="bill-scroll" tabindex="0"><table class="bill-models" aria-label="Models"></table></div>' : "No matching calls"}
+`;
+      if (models.length) drawModels();
+      return;
+    }
     results.innerHTML = `<div class="bill-metrics">${(["calls", "cost", "retail", "margin"] as const).map((k) => `<div>${columns[k]}<strong>${k === "calls" ? count(t.calls) : unsettled(t) ? "—" : usd(t[k])}</strong></div>`).join("")}</div>
  <div class="bill-caption">Paid ${count(t.paid_calls)} · Waived ${count(t.waived_calls)} · Missing costs ${count(t.missing)}</div>
  ${unsettled(t) ? "No settled spend" : chart(r.daily.filter((d) => !unsettled(d)))}
- <h3>Models <small>Tap to filter</small><select aria-label="Model metric">${keys
-   .slice(2)
-   .map(
-     (k) =>
-       `<option value="${k}" ${k === metric ? "selected" : ""}>${columns[k]}</option>`,
-   )
-   .join("")}</select></h3>
- ${models.length ? '<div class="bill-scroll"><table class="bill-models" aria-label="Models"></table></div>' : "No matching calls"}
  <details><summary>Tokens &amp; reconciliation</summary><div class="bill-detail">${keys
    .slice(5)
    .map(
@@ -142,67 +214,108 @@ export function dashboard(
        `<span>${columns[k]} · ${money.has(k) ? (unsettled(t) ? "—" : usd(String(t[k as keyof typeof t]))) : count(t[k as keyof typeof t] as number | null)}</span>`,
    )
    .join("")}</div></details>
- <h3>Requests <small>Newest first · USD</small></h3>
- <table class="bill-requests"><thead><tr><th>Model / time</th><th>Cost / status</th><th>Debits</th><th>Est. margin</th><th>Input</th><th>Output</th></tr></thead><tbody></tbody></table>
- <button data-more>Older requests</button>`;
-    if (models.length) drawModels();
+`;
     const bars = ui.querySelector(".bill-bars");
     if (bars) bars.scrollLeft = bars.scrollWidth;
   }
 
-  async function load(more = false) {
-    const ticket = ++revision;
-    const q = new URLSearchParams({ analytics: "true", days: days.value });
-    if (status.value) q.set("status", status.value);
+  async function load(history: string[] = [], focus?: string) {
+    if (!form.reportValidity()) return;
+    const q = new URLSearchParams({
+      analytics: "true",
+      days: days.value,
+      sort: order,
+      dir: direction,
+    });
+    for (const [k, v] of Object.entries({
+      status: status.value,
+      q: search.value,
+      from: from.value,
+      to: to.value,
+    }))
+      if (v) q.set(k, v);
     filters.forEach((v, k) => q.set(k, v));
-    if (more && cursor) q.set("cursor", cursor);
-    if (!more) {
-      results.replaceChildren();
-      requests = [];
-      cursor = null;
-      ui.querySelector(".bill-filters")!.innerHTML = [...filters]
-        .map(
-          ([k, v]) =>
-            `<button data-clear="${k}">${k === "owner" ? "customer" : k} · ${esc(v)} ×</button>`,
-        )
-        .join("");
-    } else ui.querySelector<HTMLButtonElement>("[data-more]")!.disabled = true;
+    if (query !== q.toString()) history = [];
+    query = q.toString();
+    if (history.length) q.set("cursor", history.at(-1)!);
+    const ticket = ++revision;
+    const left = focus?.startsWith("[data-order")
+      ? results.querySelector(".bill-scroll")?.scrollLeft
+      : 0;
+    results.replaceChildren();
+    report = undefined;
+    ui.querySelector(".bill-filters")!.innerHTML = [...filters]
+      .map(
+        ([k, v]) =>
+          `<button data-clear="${k}">${k === "owner" ? "customer" : k} · ${esc(v)} ×</button>`,
+      )
+      .join("");
     message.textContent = "Loading…";
     try {
       const r = await api("/api/admin/ai/usage?" + q);
       if (ticket !== revision) return;
-      if (!more) draw(r);
-      const body = ui.querySelector(".bill-requests tbody")!;
-      body.insertAdjacentHTML(
-        "beforeend",
-        r.requests.map((v, i) => requestRows(v, requests.length + i)).join(""),
-      );
-      requests.push(...r.requests);
-      cursor = r.next_cursor;
-      const btn = ui.querySelector<HTMLButtonElement>("[data-more]")!;
-      btn.hidden = !cursor;
-      btn.disabled = false;
-      message.textContent = requests.length ? "" : "No requests";
+      pages = history;
+      report = r;
+      draw(r);
+      if (focus) {
+        const scroll = results.querySelector(".bill-scroll");
+        if (scroll) scroll.scrollLeft = left ?? 0;
+        results
+          .querySelector<HTMLElement>(focus)
+          ?.focus({ preventScroll: true });
+      }
     } catch {
       if (ticket !== revision) return;
-      if (!more) results.replaceChildren();
-      else ui.querySelector<HTMLButtonElement>("[data-more]")!.disabled = false;
-      message.textContent =
-        "Report unavailable. " +
-        (more ? "Try older requests again." : "Try Refresh.");
+      message.textContent = "Report unavailable. Try Refresh.";
     }
   }
-  ui.onchange = (event) => {
-    const target = event.target as HTMLSelectElement;
-    if (target === days || target === status) return void load();
-    metric = sort = target.value as Column;
-    dir = -1;
-    drawModels();
+  function select(name: string) {
+    view = name;
+    ui.querySelectorAll<HTMLElement>("[data-view]").forEach((el) =>
+      el.setAttribute("aria-pressed", String(el.dataset.view === view)),
+    );
+  }
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    void load();
+  };
+  form.onreset = (e) => {
+    e.preventDefault();
+    search.value = from.value = to.value = status.value = "";
+    to.min = "";
+    days.value = "30";
+    filters.clear();
+    order = "at";
+    direction = "desc";
+    void load();
+  };
+  form.oninput = (e) => {
+    if (e.target === from || e.target === to) {
+      days.value = "0";
+      to.min = from.value;
+    }
+  };
+  ui.onchange = (e) => {
+    const target = e.target as HTMLSelectElement;
+    if (target === days) {
+      from.value = to.value = to.min = "";
+      void load();
+    } else if (target === status) void load();
+    else if (target.matches("select[aria-label='Model metric']")) {
+      metric = sort = target.value as Column;
+      dir = -1;
+      drawModels();
+    }
   };
   ui.onclick = (e) => {
     const b = (e.target as Element).closest("button");
-    if (!b) return;
+    if (!b || (b.form && b.type !== "button")) return;
     const d = b.dataset;
+    if (d.view) {
+      select(d.view);
+      if (report) draw(report);
+      return;
+    }
     if (b.parentElement?.classList.contains("bill-bars")) {
       ui.querySelector("output")!.textContent = b.title;
       return;
@@ -211,7 +324,7 @@ export function dashboard(
       dir = sort === d.sort ? -dir : d.sort === "model" ? 1 : -1;
       sort = d.sort as Column;
       drawModels();
-      ui.querySelector<HTMLButtonElement>(`[data-sort="${sort}"]`)!.focus({
+      ui.querySelector<HTMLElement>(`[data-sort="${sort}"]`)!.focus({
         preventScroll: true,
       });
       return;
@@ -222,13 +335,28 @@ export function dashboard(
       b.setAttribute("aria-expanded", String(!row.hidden));
       return;
     }
-    if (d.more !== undefined) return void load(true);
+    if (d.order) {
+      direction = order === d.order && direction === "desc" ? "asc" : "desc";
+      order = d.order;
+      return void load([], `[data-order="${order}"]`);
+    }
+    if ("default" in d) {
+      order = "at";
+      direction = "desc";
+    }
+    if ("next" in d && cursor)
+      return void load([...pages, cursor], "[data-prev]");
+    if ("prev" in d) return void load(pages.slice(0, -1), "[data-next]");
     if (d.clear) filters.delete(d.clear);
-    if (d.model) filters.set("model", models[+d.model].model);
-    for (const k of ["owner", "agent"] as const)
-      if (d[k]) filters.set(k, requests[+d[k]!][k]!);
-    if (d.model || d.owner || d.agent || d.clear)
-      ui.scrollIntoView({ block: "start" });
+    if (d.model) {
+      filters.set("model", models[+d.model].model);
+      select("Calls");
+    }
+    if (d.filter)
+      filters.set(
+        d.filter,
+        requests[Number(d.index)][d.filter as "model" | "agent" | "owner"]!,
+      );
     void load();
   };
   void load();

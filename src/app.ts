@@ -621,7 +621,7 @@ export async function createApp(opts: AppOptions = {}) {
   }
 
   // ---------- pages & static ----------
-  const PAGE_ROUTES = /^\/(?:$|courses(?:\/[a-z0-9-]+(?:\/enrol(?:\/complete)?)?)?$|login$|account$|admin$)/;
+  const PAGE_ROUTES = /^\/(?:$|courses(?:\/[a-z0-9-]+(?:\/enrol(?:\/complete)?)?)?$|login$|account$|admin(?:\/usage)?$)/;
   async function pages(req: Request, url: URL): Promise<Response | null> {
     const path = url.pathname.replace(/\/+$/, "") || "/";
     if (!PAGE_ROUTES.test(path)) return null; // static assets never touch NStack
@@ -651,6 +651,7 @@ export async function createApp(opts: AppOptions = {}) {
     }
     if (path === "/login") return html(200, "Sign in", "login", loginPage());
     if (path === "/account") return html(200, "Your account", "account", accountPage(ctx.user));
+    if (path === "/admin/usage") return html(200, "AI usage", "admin", adminPage(ctx.user, true));
     if (path === "/admin") return html(200, "Admin", "admin", adminPage(ctx.user));
     return null;
   }
@@ -670,7 +671,7 @@ export async function createApp(opts: AppOptions = {}) {
     const url = new URL(req.url);
     try {
       if (url.pathname === "/health") {
-        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.14.5" });
+        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.14.6" });
       }
       if (url.pathname === "/_app/app.css") return new Response(APP_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache" } });
       if (url.pathname === "/_app/client.js") return new Response(await clientBundle(), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });

@@ -49,6 +49,13 @@ test("signed usage is session-bound on every page and restricted to Nostr admins
     password.cookie = "amb_session=test-token";
     expect((await password.get(all)).status).toBe(403);
     expect(await (await password.get("/admin")).text()).not.toContain("operator-usage");
+    for (const actor of [new Client(app), password, client]) {
+      const page = await actor.get("/admin/usage");
+      expect(await page.text()).toContain("Admin sign in");
+    }
+    const page = await admin.get("/admin/usage");
+    expect(page.headers.get("cache-control")).toBe("no-store");
+    expect(await page.text()).toContain('id="operator-usage"');
     for (const url of [personal+"?owner=x", personal+"?before=1&before=2", personal+"?before=-1", all+"?before=1"]) {
       expect((await admin.get(url)).status).toBe(400);
     }
@@ -60,7 +67,9 @@ test("signed usage is session-bound on every page and restricted to Nostr admins
       expect((await actor.get(analytics)).status).toBe(code);
     expect((await admin.req("GET", analytics, undefined, {"x-report-viewer":npub})).status).toBe(403);
     expect((await admin.get(personal+"?analytics=true")).status).toBe(400);
-    for (const extra of ["before=1","days=8","status=other","agent=x&agent=y","owner=","analytics=true","extra=x"])
+    for (const extra of ["before=1","days=8","status=other","agent=x&agent=y","owner=","analytics=true","extra=x",
+      "sort=owner","dir=down","sort=cost&sort=at","q="+"x".repeat(129),"from=2026-01-01",
+      "days=0&to=2026-02-29","days=0&from=2026-1-01","days=0&from=2026-01-02&to=2026-01-01"])
       expect((await admin.get(analytics+"&"+extra)).status).toBe(400);
     expect(calls).toHaveLength(0);
     expect((await password.get(personal)).status).toBe(200);
@@ -82,7 +91,12 @@ test("signed usage is session-bound on every page and restricted to Nostr admins
     expect(calls.at(-1)).toEqual(["/admin/v1/usage", { analytics:true, days:30, owner:null, agent:null, model:null, status:null, cursor:null }]);
     expect((await admin.get(analytics+"&days=0&status=written_off&owner=a&agent=b&model=c&cursor=25%2B%2F%3D")).status).toBe(200);
     expect(calls.at(-1)).toEqual(["/admin/v1/usage", { analytics:true, days:0, owner:"a",agent:"b",model:"c",status:"written_off",cursor:"25+/=" }]);
-    for (const path of ["/account", "/admin", "/_app/client.js", personal, all]) {
+    for (const sort of ["cost","at","margin","input","output","retail"]) {
+      const query = new URLSearchParams({sort, dir:"asc", days:"0", from:"2024-02-29", q:"a%_&+".padEnd(128,"x")});
+      expect((await admin.get(analytics+"&"+query)).status).toBe(200);
+      expect(calls.at(-1)).toEqual(["/admin/v1/usage", expect.objectContaining({...Object.fromEntries(query), days:0})]);
+    }
+    for (const path of ["/account", "/admin", "/admin/usage", "/_app/client.js", personal, all]) {
       expect(await (await admin.get(path)).text()).not.toContain(secret);
     }
   } finally { ledger.stop(true); }

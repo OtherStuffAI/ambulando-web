@@ -68,7 +68,7 @@ async function nostrLogin(errorEl: HTMLElement | null) {
     const r = await api("/api/auth/nostr", { method: "POST", body: { event } });
     // Best effort: pull display name and avatar from the user's Nostr profile before landing (never blocks sign-in).
     await Promise.race([syncProfileFromRelays(r.user, event.pubkey), new Promise((res) => setTimeout(res, 5000))]).catch(() => {});
-    location.href = document.body.dataset.page === "admin" ? "/admin" : "/account";
+    location.href = document.body.dataset.page === "admin" ? location.pathname : "/account";
   } catch (e: any) { fail(e.message || "Nostr sign-in failed"); }
 }
 document.querySelectorAll<HTMLButtonElement>("[data-nostr-login]").forEach((b) =>
@@ -372,7 +372,7 @@ async function fileToAvatar(file: File): Promise<string> {
 
 // ---------- Admin ----------
 const operatorUsage = $("#operator-usage");
-if (operatorUsage) operatorUsage.parentElement!.addEventListener("toggle", () => startReport(operatorUsage, operatorUsage.dataset.npub!, true), { once: true });
+if (operatorUsage) startReport(operatorUsage, operatorUsage.dataset.npub!, true);
 
 const adminRoot = $("#admin-root");
 if (adminRoot) initAdmin(adminRoot);

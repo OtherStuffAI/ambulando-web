@@ -1,4 +1,15 @@
-const dimensions = ["model", "owner", "agent", "status", "cursor"] as const;
+const dimensions = [
+  "model",
+  "owner",
+  "agent",
+  "status",
+  "cursor",
+  "sort",
+  "dir",
+  "q",
+  "from",
+  "to",
+] as const;
 const amounts = ["retail", "cost", "margin"] as const;
 const counts = [
   "calls",
@@ -39,8 +50,24 @@ export type Report = {
 export function analyticsQuery(q: URLSearchParams) {
   const days = q.get("days") ?? "30",
     status = q.get("status");
+  const from = q.get("from"),
+    to = q.get("to");
+  const validDate = (value: string) =>
+    /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value) &&
+    !value.startsWith("0000") &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 10) === value;
   const allowed = new Set<string>(["analytics", "days", ...dimensions]);
   if (
+    !["at", "cost", "retail", "input", "output", "margin"].includes(
+      q.get("sort") ?? "at",
+    ) ||
+    !["desc", "asc"].includes(q.get("dir") ?? "desc") ||
+    Array.from(q.get("q") ?? "").length > 128 ||
+    ((from || to) && days !== "0") ||
+    (from && !validDate(from)) ||
+    (to && !validDate(to)) ||
+    (from && to && from > to) ||
     q.get("analytics") !== "true" ||
     !["0", "1", "7", "30", "90"].includes(days) ||
     (status !== null &&
@@ -59,6 +86,11 @@ export function analyticsQuery(q: URLSearchParams) {
     agent: q.get("agent"),
     status,
     cursor: q.get("cursor"),
+    ...Object.fromEntries(
+      ["sort", "dir", "q", "from", "to"]
+        .filter((key) => q.has(key))
+        .map((key) => [key, q.get(key)]),
+    ),
   };
 }
 

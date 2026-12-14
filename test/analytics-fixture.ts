@@ -11,11 +11,11 @@ export function fixture(q: Record<string, unknown>): Report {
     const waived = i % 5 === 1;
     const cost = BigInt((84 - i) * ((i % 4) + 1) * 1250310);
     return {
-      id: "call-" + i,
+      id: "edab5cf4-abbc-45ba-9931-" + String(i).padStart(12, "0"),
       at: new Date(Date.UTC(2026, 11, 14, 12, -i * i * 3)).toISOString(),
       model,
-      owner: "npub1" + "a".repeat(57 - (i % 2)),
-      agent: i % 3 ? "Atlas" : "Scout & Co",
+      owner: "npub1" + (i % 2 ? "q7dywr" : "wr2p9c").repeat(9) + "kxu",
+      agent: i % 3 ? "npub1" + "zpm3dg".repeat(9) + "uwp" : "Scout & Co",
       status: waived ? "waived" : "paid",
       input: 3400 + i * 25,
       output: 305 + i,
@@ -40,6 +40,12 @@ export function fixture(q: Record<string, unknown>): Report {
   });
   const filtered = rows.filter(
     (r) =>
+      (!q.from || r.at!.slice(0, 10) >= String(q.from)) &&
+      (!q.to || r.at!.slice(0, 10) <= String(q.to)) &&
+      (!q.q ||
+        [r.id, r.agent, r.model, r.owner].some((v) =>
+          v?.toLowerCase().includes(String(q.q).toLowerCase()),
+        )) &&
       (!q.days ||
         Date.parse(r.at!) >
           Date.UTC(2026, 11, 14, 13) - Number(q.days) * 86400000) &&
@@ -47,6 +53,17 @@ export function fixture(q: Record<string, unknown>): Report {
         (k) => !q[k] || r[k] === q[k],
       ),
   );
+  const key = (q.sort ?? "at") as keyof Spend;
+  filtered.sort((a, b) => {
+    const x = a[key],
+      y = b[key];
+    if (x == null || y == null) return Number(x == null) - Number(y == null);
+    const delta =
+      key === "at"
+        ? String(x).localeCompare(String(y))
+        : Number(BigInt(x) - BigInt(y));
+    return q.dir === "asc" ? delta : -delta;
+  });
   function stats(group: Spend[]): Metrics {
     const sum = (k: "retail" | "margin" | "cost", set = group) =>
       set.some((r) => r[k] == null)
