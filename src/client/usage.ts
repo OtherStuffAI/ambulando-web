@@ -1,12 +1,6 @@
-const escapeText = (value: unknown) => String(value ?? "Unavailable").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-const unit = 1_000_000_000_000n;
-export function usd(value: string | null | undefined, prefix = "$") {
-  if (typeof value !== "string" || !/^-?\d+$/.test(value)) return "Unavailable";
-  const raw = BigInt(value);
-  const amount = raw < 0n ? -raw : raw;
-  const fraction = (amount % unit).toString().padStart(12, "0").replace(/0+$/, "").padEnd(2, "0");
-  return (raw < 0n ? "−" : "") + prefix + amount / unit + "." + fraction;
-}
+import { escapeText, usd } from "./money.ts";
+import { dashboard } from "./dashboard.ts";
+export { usd } from "./money.ts";
 
 type Point = { key: string; spend: string; tokens: number | null };
 type Entry = { at: string; kind: string; delta: string; agent: string | null; model: string | null; tokens: number | null };
@@ -61,9 +55,14 @@ function operatorRow(c: Customer) {
 }
 
 export function initUsage(root: HTMLElement, api: (path: string) => Promise<any>, operator = false) {
+  if (operator) return dashboard(root, api, target => legacyReport(target, api, true));
+  legacyReport(root, api, false);
+}
+
+function legacyReport(root: HTMLElement, api: (path: string) => Promise<any>, operator: boolean) {
   const endpoint = operator ? "/api/admin/ai/usage" : "/api/ai/usage";
   root.classList.add("usage");
-  root.innerHTML = '<h2>AI Usage &amp; Billing</h2><div class="usage-body"></div><button type="button" class="btn btn-outline">Loading…</button>';
+  root.innerHTML = (operator ? "" : "<h2>AI Usage &amp; Billing</h2>") + '<div class="usage-body"></div><button type="button" class="btn btn-outline">Loading…</button>';
   const body = root.querySelector<HTMLElement>(".usage-body")!;
   const button = root.querySelector("button")!;
   let before: string | null = null;

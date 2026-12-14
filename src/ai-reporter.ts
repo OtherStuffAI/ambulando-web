@@ -1,3 +1,4 @@
+import { publicAnalytics, type analyticsQuery } from "./analytics.ts";
 import { randomBytes } from "node:crypto";
 import { finalizeEvent } from "nostr-tools/pure";
 import { decodeSecret, sha256Hex } from "./nstack.ts";
@@ -28,5 +29,8 @@ export class AiReporter {
   }
 
   usage(owner: string, before: string | null) { return this.report("/internal/v1/usage", { owner, before }); }
+  async analytics(query: NonNullable<ReturnType<typeof analyticsQuery>>) {
+    return publicAnalytics(await this.report("/admin/v1/usage", query));
+  }
   operatorUsage(before: string | null) { return this.report("/admin/v1/usage", { before }); }
 }

@@ -1,3 +1,4 @@
+import { analyticsQuery } from "./analytics.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { decodePointer, npubEncode, verifyEvent } from "applesauce-core/helpers";
 import { AiReporter } from "./ai-reporter.ts";
@@ -417,6 +418,14 @@ export async function createApp(opts: AppOptions = {}) {
       const user = operator ? (await requireAdmin(req)).user : (await requireUser(req)).user;
       const viewer = req.headers.get("x-report-viewer");
       if (viewer !== null && viewer !== user.npub) throw new HttpError(403, "Account changed", "forbidden");
+      if (operator && url.searchParams.has("analytics")) {
+        const query = analyticsQuery(url.searchParams);
+        if (!query) throw new HttpError(400, "Invalid analytics filters", "bad_request");
+        try {
+          if (reports) return json(await reports.analytics(query));
+        } catch { /* Never expose ledger errors. */ }
+        throw new HttpError(503, "AI reporting unavailable", "unavailable");
+      }
       const before = url.searchParams.get("before");
       if ([...url.searchParams.keys()].some(k => k !== "before") || url.searchParams.getAll("before").length > 1 ||
           (before !== null && !(operator ? /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/ : /^[1-9][0-9]{0,18}$/).test(before))) {
@@ -661,7 +670,7 @@ export async function createApp(opts: AppOptions = {}) {
     const url = new URL(req.url);
     try {
       if (url.pathname === "/health") {
-        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.14.3" });
+        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.14.5" });
       }
       if (url.pathname === "/_app/app.css") return new Response(APP_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache" } });
       if (url.pathname === "/_app/client.js") return new Response(await clientBundle(), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });
