@@ -358,13 +358,33 @@ async fn infer(State(st): State<Shared>, method: Method, uri: Uri, headers: Head
             return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad_request", "Could not build upstream request."));
         }
     };
+    // Once admitted, cancellation of the HTTP handler must not abandon an active
+    // hold. A detached task owns the single dispatch through receipt of headers,
+    // then the stream pump owns settlement even if nobody awaits the response.
+    tokio::spawn(dispatch_admitted(st, call_id, req, _permits)).await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "dispatch_failed", "Managed inference dispatch failed."))?
+}
+
+async fn dispatch_admitted(
+    st: Shared,
+    call_id: Uuid,
+    req: http::Request<Full<Bytes>>,
+    _permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
+) -> ApiResult<Response> {
     if let Err(e) = ledger::mark_dispatched(&st.pool, call_id).await {
         let _ = ledger::release_undispatched(&st.pool, call_id, "dispatch_not_recorded").await;
         return Err(e.into());
     }
-    let res = match relay::send(&st.client, req).await {
-        Ok(r) => r,
-        Err(e) => {
+    let deadline = tokio::time::Instant::now() + st.config.call_timeout;
+    let res = match tokio::time::timeout_at(deadline, relay::send(&st.client, req)).await {
+        Ok(Ok(r)) => r,
+        Err(_) => {
+            // The request may have reached the provider. Never retry it automatically.
+            ledger::finish(&st.pool, call_id, None, None, Some("upstream_header_timeout")).await?;
+            tracing::warn!(call = %call_id, reason = "upstream_header_timeout", "pending_reconcile");
+            return Err(ApiError::new(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout", "Upstream response timed out. Check the call receipt before retrying."));
+        }
+        Ok(Err(e)) => {
             if e.unsent {
                 ledger::release_unsent(&st.pool, call_id, "upstream_connect_failed", true).await?;
             } else {
@@ -393,10 +413,11 @@ async fn infer(State(st): State<Shared>, method: Method, uri: Uri, headers: Head
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
     let pool = st.pool.clone();
-    let (drain, drain_max, total) = (st.config.drain_timeout, st.config.drain_max_bytes, st.config.call_timeout);
+    let (drain, drain_max) = (st.config.drain_timeout, st.config.drain_max_bytes);
     tokio::spawn(async move {
         let _permits = _permits;
-        let r = relay::pump(res.body, header_usage, tx, drain, drain_max, total).await;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let r = relay::pump(res.body, header_usage, tx, drain, drain_max, remaining).await;
         if rejected_before_enclave && r.usage.is_none() && r.failure.is_none() {
             match ledger::release_unsent(&pool, call_id, &format!("upstream_rejected_unbilled_{}", status.as_u16()), true).await {
                 Ok(()) => tracing::info!(call = %call_id, status = status.as_u16(), "released: upstream rejected before enclave"),

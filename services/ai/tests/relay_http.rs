@@ -23,6 +23,8 @@ enum Mode {
     NoTrailer,
     Slow,
     HeaderUsage,
+    DelayedHeaders,
+    MissingHeaders,
     ConflictingUsage,
     DuplicateUsage,
     CombinedUsage,
@@ -57,6 +59,12 @@ async fn fake_upstream(mode: Mode, seen: Arc<Seen>) -> u16 {
                         *seen.last_headers.lock().unwrap() = Some(req.headers().clone());
                         let body = req.into_body().collect().await.unwrap().to_bytes();
                         *seen.last_body.lock().unwrap() = body.to_vec();
+                        if mode == Mode::DelayedHeaders {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                        if mode == Mode::MissingHeaders {
+                            std::future::pending::<()>().await;
+                        }
                         let usage = "prompt=100,completion=20,total=120,model=gpt-oss-120b,cost_usd=0.00004";
                         if matches!(mode, Mode::Reject401 | Mode::Reject401WithNonce | Mode::Reject400WithNonce) {
                             let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(1);
@@ -95,7 +103,7 @@ async fn fake_upstream(mode: Mode, seen: Arc<Seen>) -> u16 {
                         if mode == Mode::ConflictingUsage {
                             res.headers_mut().insert(relay::USAGE_HEADER, "prompt=1,completion=1,model=other".parse().unwrap());
                         }
-                        if matches!(mode, Mode::HeaderUsage | Mode::DuplicateUsage) {
+                        if matches!(mode, Mode::HeaderUsage | Mode::DuplicateUsage | Mode::DelayedHeaders) {
                             res.headers_mut().insert(relay::USAGE_HEADER, usage.parse().unwrap());
                         }
                         if mode == Mode::CombinedUsage {
@@ -165,7 +173,7 @@ async fn configured_env(mode: Mode, fund: bool, upstream_port: Option<u16>, paym
         max_request_bytes: 1024 * 1024,
         drain_timeout: Duration::from_secs(5),
         drain_max_bytes: 1024 * 1024,
-        call_timeout: Duration::from_secs(20),
+        call_timeout: if mode == Mode::MissingHeaders { Duration::from_millis(500) } else { Duration::from_secs(20) },
         max_concurrent_per_agent: 4,
         max_concurrent_global: 16,
     };
@@ -285,6 +293,37 @@ async fn non_streaming_header_usage_settles() {
     assert_eq!(res.status(), 200);
     res.bytes().await.unwrap();
     e.wait_state(call, "settled").await;
+}
+
+#[tokio::test]
+async fn disconnect_before_response_headers_does_not_strand_a_dispatch() {
+    let e = env(Mode::DelayedHeaders, true, None).await;
+    let call = Uuid::new_v4();
+    let task = tokio::spawn(e.infer(call, CIPHERTEXT, &e.agent).send());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while e.seen.requests.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    e.wait_state(call, "settled").await;
+    assert_eq!(e.seen.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(ledger::projection(&e.pool, e.payer.account).await.unwrap()["held"]["open_calls"], 0);
+}
+
+#[tokio::test]
+async fn missing_response_headers_flag_the_dispatch_and_prevent_replay() {
+    let e = env(Mode::MissingHeaders, true, None).await;
+    let call = Uuid::new_v4();
+    let res = e.infer(call, CIPHERTEXT, &e.agent).timeout(Duration::from_secs(3)).send().await.unwrap();
+    assert_eq!(res.status(), 504);
+    let receipt = e.wait_state(call, "pending_reconcile").await;
+    assert_eq!(receipt["reason"], "upstream_header_timeout");
+    assert_eq!(ledger::projection(&e.pool, e.payer.account).await.unwrap()["held"]["open_calls"], 1);
+    let replay = e.infer(call, CIPHERTEXT, &e.agent).send().await.unwrap();
+    assert_eq!(replay.status(), 409);
+    assert_eq!(e.seen.requests.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
