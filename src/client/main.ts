@@ -237,6 +237,21 @@ if (complete) {
 }
 
 // ---------- Account ----------
+// Bind pagination to the identity that rendered the page, including admin-to-admin switches.
+function startReport(root: HTMLElement, npub: string, operator = false) {
+  initUsage(root, async path => {
+    const response = await fetch(path, { cache: "no-store", headers: { "x-report-viewer": npub } });
+    if (response.status === 401 || response.status === 403) {
+      root.textContent = "Account changed. Reload this page to view usage.";
+    }
+    if (!response.ok) throw new Error("Report unavailable");
+    return response.json();
+  }, operator);
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) location.reload();
+  });
+}
+
 const accountRoot = $("#account-root");
 const signerRoot = accountRoot ?? $("#admin-identity") ?? $("#enrol-form[data-npub]");
 let unlockedSk: Uint8Array | null = null;
@@ -366,7 +381,7 @@ if (profile && accountRoot) {
   })();
   initChiefOfStaff(accountRoot, npub, needsPassword);
   initCredits($("#credits-root")!, sharedCreditRequest, needsPassword);
-  initUsage($("#ai-usage")!, api);
+  startReport($("#ai-usage")!, npub);
   initAiCredit($("#ai-root")!, api);
 }
 const setupRoot = $("#setup-root");
@@ -497,7 +512,7 @@ async function fileToAvatar(file: File): Promise<string> {
 // ---------- Admin ----------
 const adminRoot = $("#admin-root");
 const operatorUsage = $("#operator-usage");
-if (operatorUsage) operatorUsage.parentElement!.addEventListener("toggle", () => initUsage(operatorUsage, api, true), { once: true });
+if (operatorUsage) operatorUsage.parentElement!.addEventListener("toggle", () => startReport(operatorUsage, operatorUsage.dataset.npub!, true), { once: true });
 if (adminRoot) initAdmin(adminRoot);
 
 function initAdmin(root: HTMLElement) {

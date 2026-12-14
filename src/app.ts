@@ -1,5 +1,6 @@
 import { CourseCredits, CourseCreditError, enrollmentId } from "./course-credit.ts";
 import { PRESET_AVATARS, presetAvatar, presetSvg, canonicalPreset } from "./preset-avatars.ts";
+import { analyticsQuery } from "./analytics.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { decodePointer, npubEncode, verifyEvent } from "applesauce-core/helpers";
 import { type Config, loadConfig, npubToHex } from "./config.ts";
@@ -443,6 +444,16 @@ export async function createApp(opts: AppOptions = {}) {
     if (m === "GET" && (path === "/api/ai/usage" || path === "/api/admin/ai/usage")) {
       const operator = path === "/api/admin/ai/usage";
       const user = operator ? (await requireAdmin(req)).user : await payerFrom(req, url);
+      const viewer = req.headers.get("x-report-viewer");
+      if (viewer !== null && viewer !== user.npub) throw new HttpError(403, "Account changed", "forbidden");
+      if (operator && url.searchParams.has("analytics")) {
+        const query = analyticsQuery(url.searchParams);
+        if (!query) throw new HttpError(400, "Invalid analytics filters", "bad_request");
+        try {
+          if (reports) return json(await reports.analytics(query));
+        } catch { /* Never expose ledger errors. */ }
+        throw new HttpError(503, "AI reporting unavailable", "unavailable");
+      }
       const before = url.searchParams.get("before");
       if ([...url.searchParams.keys()].some(k => k !== "before") || url.searchParams.getAll("before").length > 1 ||
           (before !== null && !(operator ? /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/ : /^[1-9][0-9]{0,18}$/).test(before))) {

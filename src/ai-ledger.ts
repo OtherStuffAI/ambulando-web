@@ -1,3 +1,4 @@
+import { publicAnalytics, type analyticsQuery } from "./analytics.ts";
 import { randomBytes } from "node:crypto";
 import { finalizeEvent } from "nostr-tools/pure";
 import { decodeSecret, sha256Hex } from "./nstack.ts";
@@ -35,6 +36,9 @@ export class AiLedger {
   }
 
   usage(owner: string, before: string | null) { return this.call("POST", "/internal/v1/usage", { owner, before }); }
+  async analytics(query: NonNullable<ReturnType<typeof analyticsQuery>>) {
+    return publicAnalytics(await this.call("POST", "/admin/v1/usage", query));
+  }
   operatorUsage(before: string | null) { return this.call("POST", "/admin/v1/usage", { before }); }
   projection(npub: string) { return this.call("POST", "/internal/v1/accounts/projection", { owner_kind: "person", owner_ref: npub }); }
   ensureAccount(npub: string) { return this.call<{ account_id: string }>("POST", "/internal/v1/accounts", { owner_kind: "person", owner_ref: npub, admin_npubs: [] }); }

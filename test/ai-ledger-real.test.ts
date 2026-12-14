@@ -29,6 +29,17 @@ describe.skipIf(!base || !appNsec || !pgPort)("website commerce against the real
     expect(report.owner).toEqual({ kind: "person", npub: s.adminNpub });
     expect(report.available).toBe("0");
     expect((await s.admin.get("/api/admin/ai/usage")).status).toBe(200);
+    const analytics = await s.admin.get("/api/admin/ai/usage?analytics=true&days=30");
+    expect(analytics.status).toBe(200);
+    expect(analytics.headers.get("cache-control")).toBe("no-store");
+    expect(await analytics.json()).toEqual({
+      total: {
+        calls: 0, input: null, output: null, retail: "0", cost: "0", margin: "0",
+        paid_calls: 0, waived_calls: 0, pending: 0, written_off: 0, missing: 0,
+        paid_cost: "0", waived_cost: "0", paid_off_ratio: 0, paid_2x_variance: "0", mismatches: 0,
+      },
+      models: [], daily: [], requests: [], next_cursor: null,
+    });
     await expect(new AiLedger(base!, secret).ensureAccount(s.adminNpub)).rejects.toMatchObject({ status: 403 });
     await expect(new AiLedger(base!, appNsec!).operatorUsage(null)).rejects.toMatchObject({ status: 403 });
   });
