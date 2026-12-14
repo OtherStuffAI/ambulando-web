@@ -117,7 +117,7 @@ test("usage renders exact amounts, older entries and incomplete operator costs",
         pending: 0, missing: 0, written_off: 0, mismatches: 0 },
     ] } }));
     await page.goto(server.url.origin + "/admin");
-    await page.locator("summary").filter({ hasText: "All customers" }).click();
+    await page.getByRole("link", { name: /All customers/ }).click();
     const admin = page.locator("#operator-usage");
     await admin.getByText("Customer summary · All time").click();
     await admin.getByText("person · Customer A").waitFor();

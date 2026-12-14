@@ -19,7 +19,7 @@ test("usage renders exact amounts, older entries and incomplete operator costs",
     await context.route("**/*", route => route.request().url().startsWith(server.url.origin + "/") ? route.continue() : route.abort());
     await context.routeWebSocket("**/*", socket => socket.close());
     const guest = await context.newPage();
-    for (const path of ["/account", "/admin"]) {
+    for (const path of ["/account", "/admin", "/admin/usage"]) {
       await guest.goto(server.url.origin + path);
       expect(await guest.locator("#ai-usage, #operator-usage").count()).toBe(0);
     }
@@ -67,7 +67,7 @@ test("usage renders exact amounts, older entries and incomplete operator costs",
         pending: 0, missing: 0, written_off: 0, mismatches: 0 },
     ] } }));
     await page.goto(server.url.origin + "/admin");
-    await page.locator("summary").filter({ hasText: "All customers" }).click();
+    await page.getByText(/All customers/).click();
     const admin = page.locator("#operator-usage");
     await admin.getByText("Customer summary · All time").click();
     await admin.getByText("person · Customer A").waitFor();
@@ -121,39 +121,62 @@ for (const width of [360,1280]) test("admin spend through local ledger at "+widt
       expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
     };
     const capture=async(selector:string,label:string)=>{
-      await page.locator(selector).first().evaluate(el=>window.scrollTo(0,el.getBoundingClientRect().top+scrollY-(el.matches(".bill-requests")?134:87)));
+      await page.locator(selector).first().evaluate(el=>window.scrollTo(0,el.getBoundingClientRect().top+scrollY-(el.matches(".calls")?134:87)));
       await page.waitForTimeout(450);
       if(process.env.USAGE_EVIDENCE)await page.screenshot({path:"tmp/docs/handoffs/"+label+"-"+width+".png"});
       await checkWidth();
     };
-    await capture("details.card>summary","dashboard");
-    expect(await ui.locator(".bill-metrics strong").evaluateAll(items=>items.every(el=>el.clientHeight<=Math.ceil(parseFloat(getComputedStyle(el).lineHeight))))).toBe(true);
+    expect(page.url()).toEndWith("/admin/usage");
+    expect(await ui.locator("[data-detail]").count()).toBe(25);
+    await capture(".usage-page","calls");
+    expect(await ui.locator(".calls tbody td").nth(2).textContent()).toContain("$0.00010502604");
+    const costBox=await ui.locator(".calls tbody td").nth(2).boundingBox();
+    expect(costBox!.x+costBox!.width).toBeLessThan(width);
+    await first.press("Enter");
+    expect(await ui.locator(".bill-detail:visible").textContent()).toContain("Provider cost · $0.00010502604");
+    await capture(".calls","expanded");
+    expect(await ui.locator(".bill-detail:visible").textContent()).toContain("Debits minus 2× cost · $0.00");
+    await ui.locator("[data-order=input]").click();
+    await first.waitFor();
+    expect(await ui.locator(".calls tbody td").nth(6).textContent()).toBe("5,475");
+    await ui.locator("[data-next]").click();
+    await first.waitFor();
+    expect(calls.at(-1)?.cursor).toBe("25+/=");
+    await ui.locator("[data-prev]").click();
+    await first.waitFor();
+    expect(calls.at(-1)?.cursor).toBeNull();
+    await ui.locator("[data-order=input]").click();
+    await first.waitFor();
+    expect(calls.at(-1)?.dir).toBe("asc");
+    await ui.getByLabel("Search calls").fill("scOUT &");
+    await ui.getByLabel("From",{exact:true}).fill("2026-12-14");
+    await ui.getByLabel("To",{exact:true}).fill("2026-12-14");
+    await ui.getByText("Apply",{exact:true}).click();
+    await first.waitFor();
+    expect(calls.at(-1)).toMatchObject({days:0,from:"2026-12-14",to:"2026-12-14",q:"scOUT &"});
+    await ui.locator("[type=reset]").click();
+    await first.waitFor();
+    await ui.locator("[data-view=Daily]").click();
+    await ui.getByRole("table",{name:"Daily"}).waitFor();
+    await ui.locator("[data-view=Summary]").click();
     await ui.locator(".bill-bars button").last().click();
     expect(await ui.locator("output").textContent()).toContain("2026-12-14");
-    expect(await first.textContent()).toContain("DeepSeek");
-    expect(await ui.locator(".bill-requests tbody td").nth(1).textContent()).toContain("$0.00010502604");
-    await first.click();
-    await capture(".bill-requests","request");
-    expect((await first.boundingBox())!.width).toBeGreaterThan(90);
-    await ui.getByLabel("Model metric").selectOption("input");
-    await ui.locator("[data-sort=input]").waitFor();
-    await ui.getByLabel("Model metric").selectOption("cost");
-    expect(await ui.locator(".bill-detail:visible").textContent()).toContain("Debits minus 2× cost · $0.00");
-    await ui.locator("[data-more]").click();
-    await ui.locator('[data-detail="25"]').waitFor();
-    expect(calls.at(-1)?.cursor).toBe("25+/=");
-    await ui.locator("[data-agent]").first().click();
+    await ui.locator("[data-view=Calls]").click();
+    await ui.locator("[data-filter=agent]").first().click();
     await first.waitFor();
     expect(calls.at(-1)?.agent).toBe("Scout & Co");
     expect(calls.at(-1)?.cursor).toBeNull();
     await first.click();
-    await ui.locator("[data-owner]").first().click();
+    await ui.locator("[data-filter=owner]").first().click();
     await first.waitFor();
     expect(calls.at(-1)?.owner).toBe(fixture({}).requests[0].owner);
     await ui.locator("[data-clear=owner]").click();
     await first.waitFor();
     await ui.locator("[data-clear=agent]").click();
     await first.waitFor();
+    await ui.locator("[data-view=Models]").click();
+    await ui.getByLabel("Model metric").selectOption("input");
+    await ui.getByLabel("Model metric").selectOption("cost");
     const top=await models.first().textContent();
     await ui.locator("[data-sort=cost]").click();
     expect(await models.first().textContent()).not.toBe(top);
@@ -168,8 +191,8 @@ for (const width of [360,1280]) test("admin spend through local ledger at "+widt
     await ui.getByLabel("Status",{exact:true}).selectOption("pending");
     await first.waitFor();
     expect(calls.at(-1)?.days).toBe(0);
-    expect(await ui.textContent()).toContain("No settled spend");
-    expect(await ui.locator(".bill-requests tbody td").nth(1).textContent()).toContain("Unavailable");
+
+    expect(await ui.locator(".calls tbody td").nth(2).textContent()).toContain("Unavailable");
     await ui.getByText("Refresh").click();
     await first.waitFor();
     await checkWidth();

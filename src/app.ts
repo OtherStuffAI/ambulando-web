@@ -875,7 +875,7 @@ export async function createApp(opts: AppOptions = {}) {
   }
 
   // ---------- pages & static ----------
-  const PAGE_ROUTES = /^\/(?:$|courses(?:\/[a-z0-9-]+(?:\/enrol(?:\/complete)?)?)?$|login$|account$|admin$|setup\/[0-9a-f-]{36}$)/;
+  const PAGE_ROUTES = /^\/(?:$|courses(?:\/[a-z0-9-]+(?:\/enrol(?:\/complete)?)?)?$|login$|account$|admin(?:\/usage)?$|setup\/[0-9a-f-]{36}$)/;
   async function pages(req: Request, url: URL): Promise<Response | null> {
     const path = url.pathname.replace(/\/+$/, "") || "/";
     if (!PAGE_ROUTES.test(path)) return null; // static assets never touch NStack
@@ -907,6 +907,7 @@ export async function createApp(opts: AppOptions = {}) {
     if (path === "/account") return html(200, "Your account", "account", accountPage(ctx.user, s?.method));
     const setupMatch = path.match(/^\/setup\/([0-9a-f-]{36})$/);
     if (setupMatch) return html(200, "Ambulando Cloud setup", "setup", ctx.user ? setupPage(setupMatch[1], url.searchParams.get("return") === "app" ? "app" : "web") : accountPage(null));
+    if (path === "/admin/usage") return html(200, "AI usage", "admin", adminPage(ctx.user, true));
     if (path === "/admin") return html(200, "Admin", "admin", adminPage(ctx.user));
     return null;
   }

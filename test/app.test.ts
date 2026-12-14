@@ -24,7 +24,7 @@ describe("health, static and pages", () => {
     const { anon } = await setup();
     const r = await anon().get("/health");
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.14.5", store: "nstack" });
+    expect(await r.json()).toEqual({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.14.6", store: "nstack" });
   });
   test("landing page, brand assets and nav links", async () => {
     const { anon } = await setup();

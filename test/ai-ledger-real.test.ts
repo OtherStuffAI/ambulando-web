@@ -40,6 +40,13 @@ describe.skipIf(!base || !appNsec || !pgPort)("website commerce against the real
       },
       models: [], daily: [], requests: [], next_cursor: null,
     });
+    const filters = new URLSearchParams({
+      analytics: "true", days: "0", from: "2024-02-29", to: "2024-02-29",
+      sort: "margin", dir: "asc", q: "Test%_&+", status: "paid",
+    });
+    const filtered = await s.admin.get("/api/admin/ai/usage?" + filters);
+    expect(filtered.status).toBe(200);
+    expect(await filtered.json()).toMatchObject({ total: { calls: 0 }, requests: [], next_cursor: null });
     await expect(new AiLedger(base!, secret).ensureAccount(s.adminNpub)).rejects.toMatchObject({ status: 403 });
     await expect(new AiLedger(base!, appNsec!).operatorUsage(null)).rejects.toMatchObject({ status: 403 });
   });
