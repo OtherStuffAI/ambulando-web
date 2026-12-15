@@ -1,14 +1,20 @@
-# Read-only AI reporting
+# AI reporting and manual personal credit
 
-Build `2026.12.14.6` identifies this release in `GET /health`. Health identifies the website build only. It does not probe the ledger.
+Build `2026.12.15.1` identifies this release in `GET /health`. Health identifies the website build only. It does not probe the ledger.
 
-The server uses `AI_REPORT_URL` (HTTPS origin, HTTP only for local testing) and `AI_REPORT_NSEC` (dedicated reporting identity authorized by the ledger). Keep both in server configuration. Missing configuration or failed reporting returns a generic 503 for authorized requests. No schema changes or credit writes are required.
+The server uses `AI_REPORT_URL` (HTTPS origin, HTTP only for local testing) and `AI_REPORT_NSEC` (dedicated reporting identity authorized by the ledger). Only the public AI origin is exposed to signed-in admins for extension signing. Missing configuration or failed reporting returns a generic 503 for authorized requests. Reporting routes remain read-only.
 
 - On `/account`, a website session can read its own personal report. The server signs a POST to `/internal/v1/usage` using the session npub. Both server and browser check the returned owner on every page.
 - On `/admin`, open **AI Usage & Billing · All customers** at `/admin/usage`. Only an allowlisted Nostr login can read `/admin/v1/usage`. The Tinfoil dashboard opens separately. Recorded costs and estimated margins have no invoice verification. The 2× comparison applies only to paid calls. Older responses without the split display an unavailable notice.
 - The existing personal and customer summary GET reports retain their optional `before` cursor. The browser sends the rendered identity for comparison with the current session. It cannot select another account. Reports are never cached.
 
-Run `bun test ./test` for server coverage using test fixtures. With Chrome and `@playwright/test` available in the test environment, run `bun test scripts/browser-usage.test.ts` for mobile-width browser coverage. These local checks use synthetic data and do not establish production authorization or reconcile invoices.
+## Manual personal credit
+
+On `/admin/usage`, expand **My AI balance, history and USD 1,000 self-grant**. Check the personal npub and confirm each non-cash grant before signing with that account’s Nostr extension. A successful receipt refreshes personal balance and history. If the response is uncertain, use **Retry** in the same browser profile. The pending UUID is stored per npub across reloads. Clearing site storage or changing browsers loses this protection. Check the ledger before starting another grant.
+
+Set `BASE_URL` to the public Web origin behind a reverse proxy. Web requires a matching Origin and a Nostr admin session for `POST /api/admin/ai/self-credit`. The only body is `JSON.stringify({request_id: uuid})` with a lowercase UUID v4. The extension signs kind 27235 for POST to the `AI_REPORT_URL` origin at `/admin/v1/self-credit`, with a SHA-256 payload tag, fresh 32-character lowercase hex nonce and timestamp within 60 seconds. Web verifies and forwards the human’s Nostr authorization without redirecting or signing. AI independently enforces `SELF_CREDIT_NPUBS`, replay checks, the fixed amount and durable idempotency by actor and request ID. Each retry signs again. Reporting and allocation credentials have no new permissions.
+
+Run `bun test ./test` for server coverage using test fixtures. With Chrome and `@playwright/test` available in the test environment, run `bun test scripts/browser-usage.test.ts` for mobile and desktop Chrome coverage with a fixture signer and local AI server. These local checks use synthetic data and do not establish production authorization or reconcile invoices.
 
 ## Admin analytics
 

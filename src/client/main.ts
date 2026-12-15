@@ -1,3 +1,4 @@
+import { initCredit } from "./credit.ts";
 import { initUsage } from "./usage.ts";
 import { generateSecretKey, getPublicKey } from "applesauce-core/helpers/keys";
 import { npubEncode, nsecEncode } from "applesauce-core/helpers/pointers";
@@ -162,10 +163,10 @@ function startReport(root: HTMLElement, npub: string, operator = false) {
     if (!response.ok) throw new Error("Report unavailable");
     return response.json();
   }, operator);
-  window.addEventListener("pageshow", event => {
-    if (event.persisted) location.reload();
-  });
 }
+window.addEventListener("pageshow", event => {
+  if (event.persisted && $("#account-root, #operator-usage")) location.reload();
+});
 
 const accountRoot = $("#account-root");
 let unlockedSk: Uint8Array | null = null;
@@ -371,6 +372,9 @@ async function fileToAvatar(file: File): Promise<string> {
 }
 
 // ---------- Admin ----------
+const credit = document.querySelector<HTMLDetailsElement>("#personal-credit");
+if (credit) initCredit(credit, () => startReport($("#personal-report")!, credit.dataset.npub!));
+
 const operatorUsage = $("#operator-usage");
 if (operatorUsage) startReport(operatorUsage, operatorUsage.dataset.npub!, true);
 

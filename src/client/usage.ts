@@ -20,8 +20,8 @@ function chart(title: string, points: Point[]) {
 
 function summary(r: any) {
   const fields = ["available", "held", "monthly", "purchased", "trial", "adopted", "debt"];
-  return `<p class="muted">Managed calls · USD · UTC · All time. Charts show settled debits. Free owner calls count toward tokens with no debit. Earlier paid calls retain their charges.</p>
-    <div class="stats">${fields.map(k => `<div class="stat"><b>${k === "available" && r.unlimited === true ? "Unlimited" : usd(r[k])}</b><span>${k}</span></div>`).join("")}</div>
+  return `<p class="muted">Managed calls · USD · UTC · All time. Charts show settled debits. Historical waived calls count toward tokens with no debit.</p>
+    <div class="stats">${fields.map(k => `<div class="stat"><b>${usd(r[k])}</b><span>${k}</span></div>`).join("")}</div>
     <div class="usage-charts">${chart("Daily spend", [...r.daily].reverse())}${chart("Monthly spend", [...r.monthly_spend].reverse())}
     ${chart("By agent", r.agents)}${chart("By model", r.models)}</div><h3>Charges and adjustments</h3>`;
 }
@@ -71,7 +71,7 @@ function legacyReport(root: HTMLElement, api: (path: string) => Promise<any>, op
     try {
       const r = await api(endpoint + (before ? "?before=" + encodeURIComponent(before) : ""));
       if (!operator && (r.owner?.kind !== "person" || !r.owner.npub ||
-          r.owner.npub !== root.closest<HTMLElement>("#account-root")?.dataset.npub)) {
+          r.owner.npub !== root.closest<HTMLElement>("#account-root, #personal-credit")?.dataset.npub)) {
         body.textContent = "Account changed. Reload this page to view usage.";
         button.hidden = true;
         return;
