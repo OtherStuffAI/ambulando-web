@@ -1,5 +1,5 @@
 import { fixture } from "../test/analytics-fixture.ts";
-import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from "nostr-tools/pure";
 import { npubEncode, nsecEncode } from "nostr-tools/nip19";
 import { createApp } from "../src/app.ts";
 import { Client, newNstack } from "../test/helpers.ts";
@@ -33,7 +33,7 @@ test("usage renders exact amounts, older entries and incomplete operator costs",
       const older = route.request().url().includes("before=45");
       return route.fulfill({ json: {
         owner: { kind: "person", npub: s.adminNpub },
-        unlimited: true, available: "9007199254740993", held: "0", monthly: "0", purchased: "9007199254740993",
+        available: "9007199254740993", held: "0", monthly: "0", purchased: "9007199254740993",
         trial: "0", adopted: "0", debt: "0", daily: [point], monthly_spend: [point], agents: [point], models: [point],
         history: [{ at: "2026-12-12T12:00:00Z", kind: older ? "adjustment" : "charge", delta: "-1", agent: "<i>test</i>", model: "Model", tokens: 12 }],
         next_before: older ? null : "45",
@@ -41,7 +41,7 @@ test("usage renders exact amounts, older entries and incomplete operator costs",
     });
     await page.goto(server.url.origin + "/account");
     const usage = page.locator("#ai-usage");
-    await usage.getByText("Unlimited", { exact: true }).waitFor();
+    await usage.locator(".stat b").first().waitFor();
     await usage.getByText("Older entries").click();
     await usage.getByText("adjustment", { exact: true }).waitFor();
     expect(await usage.textContent()).toContain("$9007.199254740993");
@@ -206,3 +206,83 @@ for (const width of [360,1280]) test("admin spend through local ledger at "+widt
     ledger.stop(true);
   }
 },30000);
+
+for (const width of [360, 1280]) test("human-signed self-credit survives an uncertain response at " + width, async () => {
+  const key = generateSecretKey(), pubkey = getPublicKey(key), owner = npubEncode(pubkey);
+  const grants = new Set<string>(), nonces = new Set<string>();
+  const amount = "1000000000000000";
+  const ledger = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const body = await req.text();
+    if (req.url.endsWith("/admin/v1/usage")) return Response.json(fixture(JSON.parse(body)));
+    if (req.url.endsWith("/internal/v1/usage")) return Response.json({
+      owner: {kind:"person", npub:owner}, available: String(BigInt(amount)*BigInt(grants.size)),
+      trial: String(BigInt(amount)*BigInt(grants.size)), held: "0", monthly: "0", purchased: "0", adopted: "0", debt: "0", unlimited: false,
+      daily: [], monthly_spend: [], agents: [], models: [],
+      history: Array.from(grants, () => ({kind:"allocation", at:new Date().toISOString(), delta:amount})),
+    });
+    const event = JSON.parse(atob(req.headers.get("authorization")!.slice(6)));
+    const tags = Object.fromEntries(event.tags);
+    const {request_id} = JSON.parse(body);
+    if (!req.url.endsWith("/admin/v1/self-credit") || !verifyEvent(event) || event.pubkey !== pubkey ||
+        tags.u !== req.url || tags.method !== req.method || nonces.has(tags.nonce) ||
+        tags.payload !== new Bun.CryptoHasher("sha256").update(body).digest("hex") ||
+        body !== JSON.stringify({request_id})) return new Response(null, {status:403});
+    nonces.add(tags.nonce);
+    if (nonces.size === 4) return new Response(null, {status:403});
+    const replayed = grants.has(request_id);
+    grants.add(request_id);
+    if (nonces.size === 1) return new Response(null, {status:503});
+    return Response.json({request_id, owner, amount, replayed});
+  } });
+  const app = await createApp({ nstack:newNstack().nstack, config:{
+    adminNpubs:[owner], secretKey:"test", aiReportUrl:ledger.url.origin, aiReportSecret:nsecEncode(generateSecretKey()),
+  } });
+  const admin = new Client(app);
+  await admin.nostrLogin(key);
+  const server = Bun.serve({ hostname:"127.0.0.1", port:0, fetch:app.fetch });
+  const page = await browser.newPage({viewport:{width,height:840}});
+  try {
+    page.setDefaultTimeout(6000);
+    await page.route("**/*", route => route.request().url().startsWith(server.url.origin+"/") ? route.continue() : route.abort());
+    await page.routeWebSocket("**/*", socket => socket.close());
+    const [name,value] = admin.cookie.split("=");
+    await page.context().addCookies([{name,value,url:server.url.origin}]);
+    let signatures = 0;
+    await page.exposeFunction("fixtureSign", (template:any) => { signatures++; return finalizeEvent(template,key); });
+    await page.addInitScript(pubkey => {
+      (window as any).nostr = { getPublicKey:async () => pubkey, signEvent:(window as any).fixtureSign };
+    },pubkey);
+    await page.goto(server.url.origin+"/admin/usage");
+    const panel = page.locator("#personal-credit"), button = panel.locator("button").first();
+    await panel.locator("summary").click();
+    await panel.getByText("$0.00",{exact:true}).first().waitFor();
+    page.once("dialog", d => d.dismiss());
+    await button.click();
+    expect(signatures).toBe(0);
+    page.on("dialog", d => d.message().includes(owner) && d.message().includes("USD 1,000") ? d.accept() : d.dismiss());
+    await button.evaluate(b => { b.click(); b.click(); });
+    await panel.getByText(/Credit unconfirmed/).waitFor();
+    expect(signatures).toBe(1);
+    await page.reload();
+    await panel.locator("summary").click();
+    await panel.getByText(/Retry USD/).click();
+    await panel.getByText(/already credited/).waitFor();
+    expect(grants.size).toBe(1);
+    await button.click();
+    await panel.getByText("USD 1,000 credited.",{exact:true}).waitFor();
+    await panel.getByText("$2000.00",{exact:true}).first().waitFor();
+    expect(await panel.getByText("$2000.00",{exact:true}).count()).toBe(2);
+    expect(await panel.getByText("allocation",{exact:true}).count()).toBe(2);
+    expect(nonces.size).toBe(3);
+    await button.click();
+    await panel.getByText(/Access denied/).waitFor();
+    expect(await button.textContent()).toContain("Retry");
+    expect(await page.evaluate(owner => localStorage.getItem("ai-self-credit:"+owner), owner)).toBeTruthy();
+    expect(grants.size).toBe(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  } finally {
+    await page.close();
+    server.stop(true);
+    ledger.stop(true);
+  }
+}, 30000);

@@ -74,14 +74,14 @@ test("usage renders exact amounts, older entries and incomplete operator costs",
     page.setDefaultTimeout(9000);
     const point = { key: "2026-12-12", spend: "1", tokens: 12 };
     await page.route("**/api/ai/account", route => route.fulfill({ json: {
-      available: true, projection: { unlimited: true, available: { display: "USD 0.00" },
+      available: true, projection: { unlimited: false, available: { pico_usd: "0", display: "USD 0.00" },
         monthly_included: {}, purchased: { pico_usd: "9007199254740993", display: "USD 9007.19" }, held: {}, debt: { pico_usd: "0" }, admission: { state: "ok" } },
     } }));
     await page.route("**/api/ai/usage*", route => {
       const older = route.request().url().includes("before=45");
       return route.fulfill({ json: {
         owner: { kind: "person", npub: s.adminNpub },
-        unlimited: true, available: "9007199254740993", held: "0", monthly: "0", purchased: "9007199254740993",
+        unlimited: false, available: "9007199254740993", held: "0", monthly: "0", purchased: "9007199254740993",
         trial: "0", adopted: "0", debt: "0", daily: [point], monthly_spend: [point], agents: [point], models: [point],
         history: [{ at: "2026-12-12T12:00:00Z", kind: older ? "adjustment" : "charge", delta: "-1", agent: "<i>test</i>", model: "Model", tokens: 12 }],
         next_before: older ? null : "45",
@@ -89,10 +89,10 @@ test("usage renders exact amounts, older entries and incomplete operator costs",
     });
     await page.goto(server.url.origin + "/account");
     const usage = page.locator("#ai-usage");
-    await page.locator("#ai-root").getByText("Unlimited", { exact: true }).waitFor();
-    expect(await page.locator("#ai-root [data-topup]").count()).toBe(0);
+    await page.locator("#ai-root").getByText("USD 0.00", { exact: true }).waitFor();
+    expect(await page.locator("#ai-root [data-topup]").count()).toBe(2);
     await page.locator("#ai-root").getByText("USD 9007.199254740993", { exact: true }).waitFor();
-    await usage.getByText("Unlimited", { exact: true }).waitFor();
+    expect(await usage.getByText("Unlimited").count()).toBe(0);
     await usage.getByText("Older entries").click();
     await usage.getByText("adjustment", { exact: true }).waitFor();
     expect(await usage.textContent()).toContain("$9007.199254740993");

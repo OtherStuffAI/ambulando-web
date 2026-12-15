@@ -13,11 +13,11 @@ export function initAiCredit(root: HTMLElement, api: Api) {
       if (!v.available) { root.innerHTML = `<h2>Managed AI credit</h2><p class="muted">Online top-ups are unavailable. Bring-your-own OpenRouter keys and installed agent CLIs need no Ambulando credit.</p>`; return; }
       const p = v.projection;
       const testMode = v.mode === "test";
-      const options: number[] = p.unlimited === true ? [] : p.topup_options_usd_cents ?? [2500, 5000];
+      const options: number[] = p.topup_options_usd_cents ?? [2500, 5000];
       const sub = (v.subscriptions ?? []).find((x: any) => ["active", "trialing", "past_due"].includes(x.status));
       root.innerHTML = `<h2>Managed AI credit</h2>
 <p class="muted small">Ambulando ledger · customer prices · as of ${esc(p.as_of)}${testMode ? " · <strong>Test payments</strong>" : ""}</p>
-<div class="stats"><div class="stat"><b>${p.unlimited === true ? "Unlimited" : usd(p.available.pico_usd, "USD ")}</b><span>Available</span></div>
+<div class="stats"><div class="stat"><b>${usd(p.available.pico_usd, "USD ")}</b><span>Available</span></div>
 <div class="stat"><b>${usd(p.monthly_included.pico_usd, "USD ")}</b><span>Monthly included${p.monthly_included.expires_at ? ` · expires ${esc(new Date(p.monthly_included.expires_at).toLocaleDateString())}` : ""}</span></div>
 <div class="stat"><b>${usd(p.purchased.pico_usd, "USD ")}</b><span>Purchased (carries forward)</span></div>
 <div class="stat"><b>${usd(p.held.pico_usd, "USD ")}</b><span>Held for ${esc(p.held.open_calls)} in-flight request${p.held.open_calls === 1 ? "" : "s"}</span></div>

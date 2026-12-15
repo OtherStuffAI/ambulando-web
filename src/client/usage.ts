@@ -20,8 +20,8 @@ function chart(title: string, points: Point[]) {
 
 function summary(r: any) {
   const fields = ["available", "held", "monthly", "purchased", "trial", "adopted", "debt"];
-  return `<p class="muted">Managed calls · USD · UTC · All time. Charts show settled debits. Free owner calls count toward tokens with no debit. Earlier paid calls retain their charges.</p>
-    <div class="stats">${fields.map(k => `<div class="stat"><b>${k === "available" && r.unlimited === true ? "Unlimited" : usd(r[k])}</b><span>${k}</span></div>`).join("")}</div>
+  return `<p class="muted">Managed calls · USD · UTC · All time. Charts show settled debits. Historical waived calls count toward tokens with no debit.</p>
+    <div class="stats">${fields.map(k => `<div class="stat"><b>${usd(r[k])}</b><span>${k}</span></div>`).join("")}</div>
     <div class="usage-charts">${chart("Daily spend", [...r.daily].reverse())}${chart("Monthly spend", [...r.monthly_spend].reverse())}
     ${chart("By agent", r.agents)}${chart("By model", r.models)}</div><h3>Charges and adjustments</h3>`;
 }
@@ -43,7 +43,7 @@ function operatorRow(c: Customer) {
        <div class="usage-line"><span>2× paid receipt cost · ${usd(benchmark)}</span>
        <span>Paid debits minus 2× cost · ${usd(c.paid_2x_variance)}</span>
        <span>Paid calls differing from 2× · ${escapeText(c.paid_off_ratio)}</span></div>
-       <div class="usage-line"><span>Waived owner calls · ${escapeText(c.waived_calls)}</span>
+       <div class="usage-line"><span>Historical waived calls · ${escapeText(c.waived_calls)}</span>
        <span>Metered for free · ${usd(c.waived_metered)}</span><span>Receipt cost · ${usd(c.waived_cost)}</span>
        <span>Missing costs · ${escapeText(c.waived_missing)}</span></div>`;
   return `<section class="usage-customer"><strong>${c.owner ? escapeText(c.kind + " · " + c.owner) : "All accounts"}</strong>
@@ -71,14 +71,14 @@ function legacyReport(root: HTMLElement, api: (path: string) => Promise<any>, op
     try {
       const r = await api(endpoint + (before ? "?before=" + encodeURIComponent(before) : ""));
       if (!operator && (r.owner?.kind !== "person" || !r.owner.npub ||
-          r.owner.npub !== root.closest<HTMLElement>("#account-root")?.dataset.npub)) {
+          r.owner.npub !== root.closest<HTMLElement>("#account-root, #personal-credit")?.dataset.npub)) {
         body.textContent = "Account changed. Reload this page to view usage.";
         button.hidden = true;
         return;
       }
       const intro = before ? "" : operator
         ? `<p>All-time settled calls in USD. Estimated margin subtracts recorded Tinfoil receipt costs (cost_usd) from customer debits. These costs have not been verified against invoices. Pending calls and write-offs are excluded. Missing or unsupported costs hide affected totals.</p>
-          <p>The 2× benchmark covers paid calls only. Tariffs vary. Waived owner calls still incur provider costs. Charge mismatches compare ledger debits with call records.</p>${operatorRow(r.total)}`
+          <p>The 2× benchmark covers paid calls only. Tariffs vary. Historical waived calls include provider costs. Charge mismatches compare ledger debits with call records.</p>${operatorRow(r.total)}`
         : summary(r);
       const rows = operator ? r.customers.map(operatorRow).join("") : history(r.history);
       body.insertAdjacentHTML("beforeend", intro + rows);

@@ -1,2 +1,2 @@
 /** Public source build identifier; marketing artifact version remains v7. */
-export const WEBSITE_BUILD = "2026.12.14.6";
+export const WEBSITE_BUILD = "2026.12.15.1";

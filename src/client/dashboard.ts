@@ -105,7 +105,7 @@ export function dashboard(
  <label>From <input type="date"></label><label>To <input type="date"></label>
  <button type="submit">Apply</button><button type="reset">Reset</button><button type="button" data-refresh>Refresh</button></form>
  <div class="bill-filters"></div><div class="bill-results"></div><div role="status"></div>
- <details><summary>How billing works</summary><p>USD amounts cover settled calls. Calls include pending requests and write-offs. Debits are customer charges. Estimated margin deducts Tinfoil receipt costs, unverified against invoices. Missing costs make affected totals unavailable. Waived calls still incur costs.</p><p>Off 2× counts paid calls differing from twice receipt cost. Variance is paid debits minus twice paid cost. Mismatches compare ledger and call charges. Times use completion or creation in UTC. Daily bars show reported days.</p></details></div>
+ <details><summary>How billing works</summary><p>USD amounts cover settled calls. Calls include pending requests and write-offs. Debits are customer charges. Estimated margin deducts Tinfoil receipt costs, unverified against invoices. Missing costs make affected totals unavailable. Historical waived calls include provider costs.</p><p>Off 2× counts paid calls differing from twice receipt cost. Variance is paid debits minus twice paid cost. Mismatches compare ledger and call charges. Times use completion or creation in UTC. Daily bars show reported days.</p></details></div>
  <details class="bill-customers"><summary>Customer summary · All time</summary><div></div></details>`;
   const legacy = root.querySelector<HTMLDetailsElement>(".bill-customers")!;
   legacy.addEventListener(

@@ -1,5 +1,6 @@
 import { CourseCredits, CourseCreditError, enrollmentId } from "./course-credit.ts";
 import { PRESET_AVATARS, presetAvatar, presetSvg, canonicalPreset } from "./preset-avatars.ts";
+import { creditUrl, selfCredit } from "./self-credit.ts";
 import { analyticsQuery } from "./analytics.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { decodePointer, npubEncode, verifyEvent } from "applesauce-core/helpers";
@@ -322,6 +323,13 @@ export async function createApp(opts: AppOptions = {}) {
   async function api(req: Request, url: URL): Promise<Response> {
     const path = url.pathname;
     const m = req.method;
+
+    if (path === "/api/admin/ai/self-credit") {
+      if (m !== "POST") throw new HttpError(405, "POST required");
+      const { user } = await requireAdmin(req);
+      if (req.headers.get("origin") !== new URL(origin(req)).origin) throw new HttpError(403, "Invalid origin");
+      return selfCredit(req, creditUrl(config.aiReportUrl), user.pubkey, user.npub);
+    }
 
     // CSRF defence: state-changing calls must be same-origin JSON (webhook is signature-authenticated).
     if (m !== "GET" && m !== "HEAD" && path !== "/api/stripe/webhook") {
@@ -907,7 +915,7 @@ export async function createApp(opts: AppOptions = {}) {
     if (path === "/account") return html(200, "Your account", "account", accountPage(ctx.user, s?.method));
     const setupMatch = path.match(/^\/setup\/([0-9a-f-]{36})$/);
     if (setupMatch) return html(200, "Ambulando Cloud setup", "setup", ctx.user ? setupPage(setupMatch[1], url.searchParams.get("return") === "app" ? "app" : "web") : accountPage(null));
-    if (path === "/admin/usage") return html(200, "AI usage", "admin", adminPage(ctx.user, true));
+    if (path === "/admin/usage") return html(200, "AI usage", "admin", adminPage(ctx.user, true, creditUrl(config.aiReportUrl)));
     if (path === "/admin") return html(200, "Admin", "admin", adminPage(ctx.user));
     return null;
   }

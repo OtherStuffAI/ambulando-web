@@ -1,5 +1,6 @@
 import { creditRequest } from "../shared/credit-request.ts";
 import { initCredits, adminCredits } from "./credits.ts";
+import { initCredit } from "./credit.ts";
 import { initUsage } from "./usage.ts";
 import { initAiCredit, initSetup } from "./ai.ts";
 import { canonicalPreset } from "../preset-avatars.ts";
@@ -247,10 +248,10 @@ function startReport(root: HTMLElement, npub: string, operator = false) {
     if (!response.ok) throw new Error("Report unavailable");
     return response.json();
   }, operator);
-  window.addEventListener("pageshow", event => {
-    if (event.persisted) location.reload();
-  });
 }
+window.addEventListener("pageshow", event => {
+  if (event.persisted && $("#account-root, #operator-usage")) location.reload();
+});
 
 const accountRoot = $("#account-root");
 const signerRoot = accountRoot ?? $("#admin-identity") ?? $("#enrol-form[data-npub]");
@@ -511,6 +512,9 @@ async function fileToAvatar(file: File): Promise<string> {
 
 // ---------- Admin ----------
 const adminRoot = $("#admin-root");
+const credit = document.querySelector<HTMLDetailsElement>("#personal-credit");
+if (credit) initCredit(credit, () => startReport($("#personal-report")!, credit.dataset.npub!));
+
 const operatorUsage = $("#operator-usage");
 if (operatorUsage) startReport(operatorUsage, operatorUsage.dataset.npub!, true);
 if (adminRoot) initAdmin(adminRoot);

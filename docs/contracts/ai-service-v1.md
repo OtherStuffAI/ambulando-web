@@ -20,7 +20,8 @@ The service has two jobs:
 | Lot kind | Source | Expiry | Spend order |
 | --- | --- | --- | --- |
 | `monthly_included` | one per verified paid subscription period (ambulando-web allocation) | end of that billing period | first, earliest expiry first |
-| `purchased` | verified USD 25/50 top-up | never (carries forward) | after monthly, oldest first |
+| `trial` | signed self-credit or authorized test trial | never for self-credit | after monthly |
+| `purchased` | verified USD 25/50 top-up | never (carries forward) | after trial, oldest first |
 | `adopted` | explicit, audited administrator adoption of pre-existing balance | as recorded | after purchased |
 
 Expiry follows the existing website terms (monthly allowance expires at renewal; purchased credit carries forward). Recorded as Rick's implementation choice under delegated decision authority, 2026-12-10.
@@ -29,11 +30,15 @@ Expiry follows the existing website terms (monthly allowance expires at renewal;
 
 `debt` arises only when an actual settled charge exceeds what the account's lots can cover. It is repaid first from the next allocation. A prepaid account needs zero debt and enough available credit for the exact model reservation. GPT-OSS at 300,000 pico-USD per prompt token and 1,200,000 per output token reserves USD 0.049152 at the default 8,192 output cap.
 
-### Unlimited personal allowance
+### Personal billing and manual credit
 
-Only the configured personal owner with a grant issued by that same owner receives unlimited access. Workspace accounts, other administrators and the agent’s own payer identity cannot inherit it. Grant validity, authentication, model restrictions, concurrency and pricing checks still apply. The account and customer usage responses expose `unlimited` while retaining the actual balance and any historical holds. Valid agent grants report their own flag. Use this flag to display unlimited access and suppress top-up prompts.
+From build `2026.12.15.1`, every new personal call requires the normal model hold and incurs the ordinary per-call debit on settlement. Account, agent and personal usage responses return `unlimited: false`. Display the actual available balance. Historical waived reservations retain their settlement terms and usage statistics. No historical charges or lots change. Startup issues no credit.
 
-A new unlimited call records a zero hold. Settlement records a zero customer charge and the normal tariff value in the immutable charge memo as `metered_pico_usd`. No lot debit or debt occurs. Token totals and provider cost signals continue to appear in usage reports. Earlier reservations settle under their original terms. Authenticated audit exposes aggregate `unlimited_accounts`, `unlimited_settlements`, `unlimited_metered_pico_usd`, `unlimited_meter_mismatches`, `held_calls`, `dispatched_calls` and `oldest_pending_seconds` (null with no pending calls).
+An eligible human confirms each USD 1,000 non-cash grant on Web `/admin/usage`. Web accepts only a same-origin Nostr admin session at `POST /api/admin/ai/self-credit` with the session key as signer. The extension signs kind 27235 with empty content, the absolute AI origin plus `/admin/v1/self-credit` as `u`, method `POST`, SHA-256 hex `payload`, a fresh 32-character lowercase hex `nonce` and timestamp within 60 seconds. No query string. Forward the Nostr authorization and exact application/json bytes of `JSON.stringify({request_id: uuid})` with a lowercase UUIDv4. No amount or recipient is accepted.
+
+AI independently validates the signature, replay protection and runtime `SELF_CREDIT_NPUBS` membership (disabled by default). Configure only the designated human public npub, separate from reporting and allocation identities. AI credits the signer’s personal trial balance in either payment mode, repaying debt first. The reserved source `self-credit:v1:<npub>:<request_id>` and signed event ID distinguish these allocations for audit. Allocators cannot create or reverse them.
+
+Success returns `{request_id, owner, amount: "1000000000000000", replayed: boolean}` with the signer npub as owner. Refresh personal usage after success. On uncertain delivery retry the same actor and UUID with a fresh signed event. A committed allocation returns `replayed: true` without another credit. Only a separately confirmed grant uses a new UUID.
 
 ### Entries
 
@@ -46,14 +51,15 @@ Every authenticated request carries `Authorization: Nostr <base64(event)>`, a NI
 - `u` tag: the exact absolute request URL (scheme, host, path and query) as configured in `PUBLIC_BASE_URL`.
 - `method` tag: the exact HTTP method.
 - `payload` tag: lowercase hex SHA-256 of the exact request body bytes. Required whenever a body is present. For relay calls this is the SHA-256 of the **ciphertext** body.
-- `created_at` within ±60 s of server time. Each event id is accepted once (replay cache, 10 minutes). Unknown tags are ignored. Event ids are deterministic, so clients SHOULD add a random `nonce` tag; without it a same-second retry of an identical request is refused as a replay (`401`), and the client simply re-signs.
+- `created_at` within ±60 s of server time. Each event id is accepted once (replay cache, 10 minutes). For self-credit a fresh nonce is mandatory. Event ids are deterministic, so clients SHOULD add a random `nonce` tag; without it a same-second retry of an identical request is refused as a replay (`401`), and the client simply re-signs.
 
 | Caller | Key | Routes |
 | --- | --- | --- |
 | Agent host | agent Nostr key in native host custody | `/v1/relay/*`, `GET /v1/calls/:id`, `GET /v1/agent/status` |
 | Payer (human) | human key (client vault) | `/v1/account*`, `/v1/grants*`, `GET /v1/calls*` for own account |
 | ambulando-web | registered website app key (`ALLOCATOR_NPUBS`) | `/internal/v1/*` except usage |
-| Administrator | `ADMIN_NPUBS` | `/admin/v1/*` except usage |
+| Administrator | `ADMIN_NPUBS` | `/admin/v1/*` except usage and self-credit |
+| Eligible human | `SELF_CREDIT_NPUBS` | POST `/admin/v1/self-credit` only |
 | Web reporting server | dedicated `REPORTER_NPUBS` | POST `/internal/v1/usage` and `/admin/v1/usage` only |
 
 The Tinfoil SDK inside the worker sends `Authorization: Bearer <anything>` to the native bridge. The native host removes it, verifies the outbound URL is this service's relay, and signs NIP-98 itself. The worker never holds the agent key. The signing helper only signs requests to the configured relay origin and fixed route set.
@@ -78,7 +84,7 @@ The request's NIP-98 event (which commits to the exact body hash) is stored as t
 
 - `GET /v1/grants?account_id=` lists grants for accounts the caller owns/administers.
 - `DELETE /v1/grants/:grant_id` (payer-signed) revokes immediately. Revocation is checked atomically at admission. Calls already admitted complete and settle normally.
-- `GET /v1/agent/status` (agent-signed) returns the agent's active grants and, for each, `admission: "ok" | "insufficient_credit" | "debt" | "revoked" | "expired"`. Agents receive `available_at_least_gate: bool` and `unlimited: bool` without the payer balance.
+- `GET /v1/agent/status` (agent-signed) returns the agent's active grants and, for each, `admission: "ok" | "insufficient_credit" | "debt" | "revoked" | "expired"`. Agents receive `available_at_least_gate: bool` and `unlimited: false` without the payer balance.
 
 A personal account is opened implicitly for the payer npub on first `GET /v1/account`. Workspace accounts are created by ambulando-web provisioning (`/internal/v1/accounts`) with listed administrator npubs.
 
@@ -257,7 +263,7 @@ Money is a signed decimal integer string in pico-USD. Available equals unexpired
 ### Web binding and release checks
 
 1. Provision a dedicated server-only Nostr signing pair. On the AI service set `REPORTER_NPUBS` to its public npub (comma-separated during rotation). Keep it separate from allocator, administrator and NStack credentials. The service refuses overlap with its write roles. This signer can read all customer reports, so restrict it to the trusted Web backend.
-2. Build the AI app from `services/ai` with `AMBULANDO_AI_BUILD` identifying the revision. Keep the existing ledger database, payment mode and public origin. Preserve Authorization, raw query strings and request bodies at the HTTPS proxy. Forward GET `/v1/account/usage` and allow the Web backend to reach both signed POST routes. No new migration. Follow existing relay drain and restart procedures because startup handles interrupted calls.
+2. Build the AI app from `services/ai` with `AMBULANDO_AI_BUILD` identifying the revision. Keep the existing ledger database, payment mode and public origin. Preserve Authorization, raw query strings and request bodies at the HTTPS proxy. Forward GET `/v1/account/usage` and allow the Web backend to reach both signed reporting POST routes and the human-signed self-credit POST. No new migration. Follow existing relay drain and restart procedures because startup handles interrupted calls.
 3. Set Web `AI_REPORT_URL` to that exact AI `PUBLIC_BASE_URL` origin and inject the matching `AI_REPORT_NSEC` through the server secret store. Confirm Web `ADMIN_NPUBS` contains only intended human admins. Preserve the current Web store, existing NStack bindings and payment settings. Reporting works independently of commerce and `AI_SERVICE_URL`.
 4. Verify both health builds. Web GET `/api/ai/usage` derives the personal owner from the verified session or payer signature and signs POST `/internal/v1/usage` with {owner, before}. Web GET `/api/admin/ai/usage` requires a Nostr admin session and signs POST `/admin/v1/usage` with {before}. Cursors are strings or null. Admin pages contain 25 accounts ordered by descending UUID, plus global totals. Compare two existing owners and a denied non-admin. Compare native and Web balances at the same activity point. Use read-only checks without generating spend.
 5. Admin reporting compares settled ledger debits with call charges. Wholesale sums recorded Tinfoil usage cost signals and margin subtracts that estimate from retail. Any missing or unsupported signal makes both unavailable for that group. Pending, write-off, mismatch and missing-cost counts flag investigation needs. This is not invoice reconciliation. No provider credit management is included.
