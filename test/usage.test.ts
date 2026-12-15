@@ -12,6 +12,7 @@ test("signed usage is session-bound on every page and restricted to Nostr admins
   const secret = nsecEncode(key);
   const adminNpub = npubEncode(getPublicKey(adminKey)), npub = npubEncode(getPublicKey(person));
   const calls: unknown[] = [];
+  const historical = { at:"2026-12-14T08:45:14.000001Z", agent:"agent", model:"Kimi", tokens:1229, kind:"charge", delta:"0" };
   const ledger = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(req) {
@@ -25,10 +26,13 @@ test("signed usage is session-bound on every page and restricted to Nostr admins
       const body = JSON.parse(raw);
       calls.push([new URL(req.url).pathname, body]);
       if (body.analytics) {
+        if (body.owner === npub && body.status === "waived") return Response.json({ ...fixture(body), next_cursor:null,
+          requests:[{ ...historical, owner:npub, status:"waived", input:1182, output:47, cost:"5668000000", retail:"0", margin:"-5668000000" }] });
         const report = fixture(body);
         return Response.json({ ...report, requests: report.requests.map(row => ({ ...row, private_field: "redacted" })) });
       }
       if (!body.owner) return Response.json({ customers: [] });
+      if (body.before === "4") return Response.json({ owner:{ kind:"person", npub }, history:[historical] });
       const kind = body.before === "2" ? "workspace" : "person";
       return Response.json({ owner: { kind, npub: body.before === "3" ? adminNpub : body.owner } });
     },
@@ -96,6 +100,8 @@ test("signed usage is session-bound on every page and restricted to Nostr admins
       expect((await admin.get(analytics+"&"+query)).status).toBe(200);
       expect(calls.at(-1)).toEqual(["/admin/v1/usage", expect.objectContaining({...Object.fromEntries(query), days:0})]);
     }
+    const personalPage = await client.get(personal+"?before=4");
+    expect(await personalPage.json()).toEqual({ owner:{ kind:"person", npub }, history:[{ ...historical, standard_price:"11336000000" }] });
     for (const path of ["/account", "/admin", "/admin/usage", "/_app/client.js", personal, all]) {
       expect(await (await admin.get(path)).text()).not.toContain(secret);
     }

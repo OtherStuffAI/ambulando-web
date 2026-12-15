@@ -1,4 +1,5 @@
 import { creditUrl, selfCredit } from "./self-credit.ts";
+import { historyPrices } from "./history-prices.ts";
 import { analyticsQuery } from "./analytics.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { decodePointer, npubEncode, verifyEvent } from "applesauce-core/helpers";
@@ -444,7 +445,7 @@ export async function createApp(opts: AppOptions = {}) {
         if (operator) return json(await reports.operatorUsage(before));
         const report = await reports.usage(user.npub, before);
         if (report.owner?.kind !== "person" || report.owner.npub !== user.npub) throw new Error("Unexpected owner");
-        return json(report);
+        return json({ ...report, history: await historyPrices(reports, user.npub, report.history ?? []) });
       } catch {
         throw new HttpError(503, "AI reporting unavailable", "unavailable");
       }
@@ -679,7 +680,7 @@ export async function createApp(opts: AppOptions = {}) {
     const url = new URL(req.url);
     try {
       if (url.pathname === "/health") {
-        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.15.1" });
+        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.15.2" });
       }
       if (url.pathname === "/_app/app.css") return new Response(APP_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache" } });
       if (url.pathname === "/_app/client.js") return new Response(await clientBundle(), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });
