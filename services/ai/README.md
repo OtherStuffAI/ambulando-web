@@ -111,3 +111,9 @@ Only settlements contribute money. Read amounts as signed integer pico-USD strin
 preserve nulls for unavailable amounts. Missing provider receipts invalidate the affected
 cost and margin. Paid comparisons exclude waivers. The signed binary test runs with
 `bash scripts/test-with-postgres.sh --test analytics`.
+
+### Historical settlement (2026.12.15.2)
+
+POST /admin/v1/historical uses the self-credit NIP-98 checks and requires exactly one configured signer. Verify the sole owner before activation. Send canonical JSON {"batch":"preview"} for that signer's personal account. The signed confirmation replaces preview with the returned SHA-256 digest of the owner, account, cutoff, available credit, ordered call IDs and amounts and exclusion counts. Every request requires a fresh nonce and signature.
+
+The account lock serializes confirmation with spend. The transaction rechecks credit net of holds and debt, rejects stale batches and appends charge entries per call in lot order. Receipt and event ID remain in the memo for replay. Original meters and call receipts remain unchanged. Reports use original service dates and the new debits. No migration or reporting credential changes are required.

@@ -1,6 +1,7 @@
 -- Compare the immutable debits to call projections. Never infer provider cost from retail.
 WITH debits AS (
   SELECT account_id,call_id,sum(debt_delta::numeric-lot_delta) retail,
+         bool_or(kind='charge' AND lot_delta<0 AND memo ? 'historical_batch') historical,
          CASE WHEN count(*)=1 THEN
            max(CASE WHEN kind='charge' AND memo->>'unlimited'='true'
                      AND memo->>'metered_pico_usd' ~ '^[0-9]{1,19}$'
@@ -22,10 +23,11 @@ WITH debits AS (
          CASE WHEN c.usage->>'cached_prompt' ~ '^[0-9]{1,19}$' THEN (c.usage->>'cached_prompt')::numeric END cached,
          c.account_id, CASE WHEN c.state='settled' THEN coalesce(d.retail,0) ELSE 0 END retail, c.state,
          -- Settlement uses the original reservation, even if the owner changes later.
-         c.state='settled' AND c.hold_amount>0 paid,
-         c.state='settled' AND c.hold_amount=0 waived, d.metered,
+         c.state='settled' AND (c.hold_amount>0 OR coalesce(d.historical,false)) paid,
+         c.state='settled' AND c.hold_amount=0 AND NOT coalesce(d.historical,false) waived, d.metered,
          -- Compare once per call, including split debits. A waived meter is never a debit.
-         CASE WHEN c.state='settled' THEN
+         CASE WHEN d.historical THEN c.hold_amount<>0 OR c.charge IS DISTINCT FROM 0 OR d.retail IS DISTINCT FROM 2*c.pico
+              WHEN c.state='settled' THEN
                 c.charge IS DISTINCT FROM coalesce(d.retail,0)
                 OR (c.hold_amount=0 AND (d.metered IS NULL OR d.retail<>0))
               ELSE d.call_id IS NOT NULL OR coalesce(c.charge,0)<>0 END mismatch,

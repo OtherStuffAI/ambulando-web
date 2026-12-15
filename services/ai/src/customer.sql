@@ -11,11 +11,12 @@ WITH owner AS (
                    AND state IN ('held','dispatched','pending_reconcile')),0) held
   FROM lots WHERE account_id=(SELECT id FROM owner) AND (expires_at IS NULL OR expires_at>now())
 ), entries AS (
-  SELECT id, created_at, call_id, kind, lot_delta::numeric-debt_delta delta
+  SELECT id, created_at, call_id, kind, memo ? 'historical_batch' historical, lot_delta::numeric-debt_delta delta
   FROM ledger_entries WHERE account_id=(SELECT id FROM owner)
 ), charges AS (
   -- One settlement can drain several lots and incur debt. Include zero-price settlements.
-  SELECT max(e.id) id, c.finished_at AT TIME ZONE 'UTC' stamp, c.agent_npub agent, c.model,
+  -- Keep the original history cursor when a later debit settles a waiver.
+  SELECT max(e.id) FILTER (WHERE NOT e.historical) id, c.finished_at AT TIME ZONE 'UTC' stamp, c.agent_npub agent, c.model,
          (c.usage->>'prompt')::bigint + (c.usage->>'completion')::bigint tokens,
          -- Release supplies a history id for zero-price calls, never spend.
          -coalesce(sum(e.delta) FILTER (WHERE e.kind IN ('charge','debt')),0) spend

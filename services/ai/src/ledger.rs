@@ -2,6 +2,9 @@
 //! billing account row (`SELECT … FOR UPDATE`), appends ledger entries and moves projections by exactly
 //! those entries' deltas.
 
+mod historical;
+pub(crate) use historical::settlement;
+
 use crate::money::{self, ADMISSION_MIN};
 use crate::usage::{self, Pricing, Tariff};
 use chrono::{DateTime, Utc};
@@ -539,7 +542,7 @@ pub async fn release_unsent(pool: &PgPool, call: Uuid, reason: &str, after_dispa
 // Honor only historical waivers recorded on the original append-only hold.
 async fn bill(tx: &mut Tx<'_>, account: Uuid, call: Uuid, hold: i64, metered: i64, actor: &str) -> LResult<(i64, i64)> {
     if hold != 0 {
-        return Ok((metered, charge(tx, account, call, metered, actor).await?));
+        return Ok((metered, charge(tx, account, call, metered, actor, json!({})).await?));
     }
     let waived: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM ledger_entries e JOIN billing_accounts a ON a.id=e.account_id
@@ -556,7 +559,7 @@ async fn bill(tx: &mut Tx<'_>, account: Uuid, call: Uuid, hold: i64, metered: i6
 }
 
 /// Debit `amount` across unexpired lots in spend order; any shortfall becomes debt.
-async fn charge(tx: &mut Tx<'_>, account: Uuid, call: Uuid, amount: i64, actor: &str) -> LResult<i64> {
+async fn charge(tx: &mut Tx<'_>, account: Uuid, call: Uuid, amount: i64, actor: &str, evidence: Value) -> LResult<i64> {
     let lots = sqlx::query(
         "SELECT id, remaining FROM lots WHERE account_id=$1 AND remaining > 0 AND (expires_at IS NULL OR expires_at > now())
          ORDER BY CASE kind WHEN 'monthly_included' THEN 0 WHEN 'trial' THEN 1 WHEN 'purchased' THEN 2 ELSE 3 END, expires_at NULLS LAST, created_at, id FOR UPDATE",
@@ -572,7 +575,7 @@ async fn charge(tx: &mut Tx<'_>, account: Uuid, call: Uuid, amount: i64, actor: 
         let id: Uuid = l.get("id");
         let take = left.min(l.get::<i64, _>("remaining"));
         sqlx::query("UPDATE lots SET remaining = remaining - $2 WHERE id=$1").bind(id).bind(take).execute(&mut **tx).await?;
-        entry(tx, account, "charge", Some(id), -take, 0, 0, Some(call), &format!("charge:{call}:{id}"), actor, json!({})).await?;
+        entry(tx, account, "charge", Some(id), -take, 0, 0, Some(call), &format!("charge:{call}:{id}"), actor, evidence.clone()).await?;
         left -= take;
     }
     if left > 0 {

@@ -134,6 +134,7 @@ pub fn router(st: Shared) -> Router {
         .route("/admin/v1/tariffs", post(admin_tariff))
         .route("/admin/v1/tariffs/activate", post(admin_activate))
         .route("/admin/v1/self-credit", post(self_credit))
+        .route("/admin/v1/historical", post(self_credit))
         .route("/admin/v1/expire", post(admin_expire))
         .layer(DefaultBodyLimit::max(limit))
         .with_state(st)
@@ -524,6 +525,20 @@ async fn self_credit(State(st): State<Shared>, method: Method, uri: Uri, headers
         s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     }) || nonces.next().is_some() {
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "unauthenticated", "One signed nonce required."));
+    }
+    if uri.path() == "/admin/v1/historical" {
+        if st.config.self_credit_npubs.len() != 1 {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden", "Single owner required."));
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Historical { batch: String }
+        let Historical { batch } = parse_json(&body)?;
+        if uri.query().is_some() || body.as_ref() != json!({"batch":batch}).to_string().as_bytes()
+            || (batch != "preview" && !(batch.len()==64 && batch.bytes().all(|b| b.is_ascii_hexdigit()))) {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad_request", "Expected preview or batch digest."));
+        }
+        return Ok(Json(ledger::settlement(&st.pool, &v.npub, &batch, &v.event_id).await?));
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]

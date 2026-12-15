@@ -780,3 +780,63 @@ async fn signed_self_credit_is_personal_fixed_and_idempotent() {
         AND length(l.evidence->>'nip98_event_id')=64").bind(&e.payer.npub).fetch_one(&e.pool).await.unwrap();
     assert_eq!(count, 2);
 }
+
+#[tokio::test]
+async fn signed_historical_batch_is_exact_and_serialized() {
+    use serde_json::json;
+    let e = env(Mode::Stream, false, None).await;
+    let url = format!("{}/admin/v1/historical", e.base);
+    let post = |keys: &nostr::key::Keys, batch: &str| {
+        let body = json!({"batch":batch}).to_string();
+        e.http.post(&url).header("authorization", testsign::header(keys,&url,"POST",body.as_bytes(),now()))
+            .header("content-type","application/json").body(body).send()
+    };
+    let keys = &e.payer.keys;
+    assert_eq!(post(&e.agent,"preview").await.unwrap().status(),403);
+    for i in 0..3 {
+        let call = Uuid::new_v4();
+        sqlx::query("INSERT INTO calls (id,account_id,grant_id,agent_npub,model,tariff_id,upstream_host,path,hold_amount,ciphertext_sha256,state)
+            VALUES ($1,$2,$3,$4,$5,$6,'fixture','/',0,'00','held')")
+            .bind(call).bind(e.payer.account).bind(e.grant).bind(npub(&e.agent)).bind(MODEL).bind(tariff().id).execute(&e.pool).await.unwrap();
+        sqlx::query("INSERT INTO ledger_entries (account_id,call_id,kind,idempotency_key,actor,memo)
+            VALUES ($1,$2,'hold',$3,$4,$5)").bind(e.payer.account).bind(call).bind(format!("hold:{call}")).bind(npub(&e.agent))
+            .bind(json!({"unlimited":true})).execute(&e.pool).await.unwrap();
+        ledger::mark_dispatched(&e.pool, call).await.unwrap();
+        let raw = if i==1 { "prompt=100,completion=20,model=gpt-oss-120b" }
+            else { "prompt=100,completion=20,model=gpt-oss-120b,cost_usd=0.000027" };
+        ledger::finish(&e.pool,call,Some(raw),Some(200),None).await.unwrap();
+        sqlx::query("UPDATE calls SET finished_at='2026-12-15T05:26:58Z'::timestamptz - $2::int * interval '1 second' WHERE id=$1")
+            .bind(call).bind(if i==2 {0} else {1}).execute(&e.pool).await.unwrap();
+    }
+    let preview = || async { post(keys,"preview").await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap() };
+    let first = preview().await;
+    assert_eq!(first["count"],1,"{first}");
+    assert_eq!(first["missing"],1);
+    assert_eq!(first["debit"],"54000000");
+    let stale = first["batch"].as_str().unwrap();
+    assert!(!post(keys,stale).await.unwrap().status().is_success());
+    purchased(&e.pool,e.payer.account,2500,"fund").await;
+    assert_eq!(post(keys,stale).await.unwrap().status(),409);
+    let funded = preview().await;
+    let batch = funded["batch"].as_str().unwrap();
+    let (a,b) = tokio::join!(post(keys,batch),post(keys,batch));
+    let a = a.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+    let b = b.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+    assert_ne!(a["replayed"],b["replayed"]);
+    assert_eq!(preview().await["count"],0);
+    let op: Value = sqlx::query_scalar(ambulando_ai::api::OPERATOR_SQL)
+        .bind(Option::<Uuid>::None).fetch_one(&e.pool).await.unwrap();
+    assert_eq!(op["total"]["paid_calls"],1);
+    assert_eq!(op["total"]["paid_retail"],"54000000");
+    assert_eq!(op["total"]["paid_cost"],"27000000");
+    assert_eq!(op["total"]["mismatches"],0);
+    let personal: Value = sqlx::query_scalar(include_str!("../src/customer.sql"))
+        .bind(&e.payer.npub).bind(Option::<i64>::None).bind(10i64).fetch_one(&e.pool).await.unwrap();
+    assert_eq!(personal["available"],"24999946000000");
+    assert_eq!(personal["daily"][0]["spend"],"54000000");
+    let history = personal["history"].as_array().unwrap();
+    assert_eq!(history.len(),4);
+    assert_eq!(history[0]["kind"],"allocation");
+    assert_eq!(history.iter().find(|r| r["delta"]=="-54000000").unwrap()["at"],"2026-12-15T05:26:57.000000Z");
+    assert_eq!(ledger::audit(&e.pool).await.unwrap()["ok"],true);
+}
