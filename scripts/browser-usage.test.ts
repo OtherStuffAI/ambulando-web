@@ -214,6 +214,7 @@ for (const width of [360,1280]) test("admin spend through local ledger at "+widt
 
 for (const width of [360, 1280]) test("human-signed self-credit survives an uncertain response at " + width, async () => {
   const key = generateSecretKey(), pubkey = getPublicKey(key), owner = npubEncode(pubkey);
+  const settlements: string[] = [];
   const grants = new Set<string>(), nonces = new Set<string>();
   const amount = "1000000000000000";
   const ledger = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
@@ -227,6 +228,15 @@ for (const width of [360, 1280]) test("human-signed self-credit survives an unce
     });
     const event = JSON.parse(atob(req.headers.get("authorization")!.slice(6)));
     const tags = Object.fromEntries(event.tags);
+    if (req.url.endsWith("/admin/v1/historical")) {
+      const { batch } = JSON.parse(body);
+      if (!verifyEvent(event) || event.pubkey !== pubkey || tags.u !== req.url || nonces.has(tags.nonce) ||
+          tags.payload !== new Bun.CryptoHasher("sha256").update(body).digest("hex")) return new Response(null,{status:403});
+      nonces.add(tags.nonce);
+      settlements.push(batch);
+      return Response.json({owner, batch:"a".repeat(64), cutoff:"2026-12-15T05:26:58Z", count:1, cost:"27000000",
+        debit:"54000000", available:amount, missing:2, ambiguous:0, applied:batch!=="preview", replayed:false});
+    }
     const {request_id} = JSON.parse(body);
     if (!req.url.endsWith("/admin/v1/self-credit") || !verifyEvent(event) || event.pubkey !== pubkey ||
         tags.u !== req.url || tags.method !== req.method || nonces.has(tags.nonce) ||
@@ -284,6 +294,14 @@ for (const width of [360, 1280]) test("human-signed self-credit survives an unce
     expect(await button.textContent()).toContain("Retry");
     expect(await page.evaluate(owner => localStorage.getItem("ai-self-credit:"+owner), owner)).toBeTruthy();
     expect(grants.size).toBe(2);
+    await panel.getByText("Preview historical debits").click();
+    await panel.getByText(/Debit \$0\.000054/).waitFor();
+    await panel.getByText("Confirm historical debit").click();
+    expect(settlements).toEqual(["preview"]);
+    page.removeAllListeners("dialog");
+    page.once("dialog", d => d.message().includes(owner) && d.message().includes("$0.000054") ? d.accept() : d.dismiss());
+    await Promise.all([page.waitForEvent("load"),panel.getByText("Confirm historical debit").click()]);
+    expect(settlements).toEqual(["preview","a".repeat(64)]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   } finally {
     await page.close();

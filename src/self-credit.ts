@@ -28,17 +28,18 @@ function signedBy(authorization: string, pubkey: string, url: string, raw: strin
 }
 
 // This path has no server signing capability. Forward only the human's signed bytes.
-export async function selfCredit(req: Request, url: string, pubkey: string, npub: string) {
+export async function selfCredit(req: Request, url: string, pubkey: string, npub: string, historical = false) {
   const error = (status: number) => Response.json({ error: "Self-credit unavailable" }, { status, headers: { "cache-control": "no-store" } });
   if (!url) return error(503);
+  if (historical) url = url.replace(/self-credit$/, "historical");
   if (new URL(req.url).search || req.headers.get("content-type") !== "application/json" || !req.body) return error(400);
   // Bound the canonical ASCII body even for chunked requests.
   let raw = "";
   for await (const chunk of req.body) {
-    if (raw.length + chunk.length > 53) return error(400);
+    if (raw.length + chunk.length > (historical ? 76 : 53)) return error(400);
     raw += Buffer.from(chunk).toString("latin1");
   }
-  const match = /^\{"request_id":"([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"\}$/.exec(raw);
+  const match = historical ? /^\{"batch":"(preview|[0-9a-f]{64})"\}$/.exec(raw) : /^\{"request_id":"([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"\}$/.exec(raw);
   if (!match) return error(400);
   const authorization = req.headers.get("authorization") ?? "";
   if (!signedBy(authorization, pubkey, url, raw)) return error(403);
@@ -46,6 +47,17 @@ export async function selfCredit(req: Request, url: string, pubkey: string, npub
     const response = await fetch(url, { method: "POST", body: raw, redirect: "error",
       headers: { authorization, "content-type": "application/json" }, signal: AbortSignal.timeout(15000) });
     if (!response.ok) return error(response.status === 403 ? 403 : 503);
+    if (historical) {
+      const { owner, batch, cutoff, count, cost, debit, available, missing, ambiguous, applied, replayed } = await response.json() as any;
+      if (owner !== npub || typeof batch !== "string" || !/^[a-f0-9]{64}$/.test(batch) ||
+          cutoff !== "2026-12-15T05:26:58Z" || applied !== (match[1] !== "preview") ||
+          (applied && match[1] !== batch) || typeof replayed !== "boolean" ||
+          ![count, missing, ambiguous].every(n => Number.isSafeInteger(n) && n >= 0) ||
+          ![cost, debit, available].every(n => typeof n === "string" && /^-?\d{1,19}$/.test(n)) ||
+          BigInt(cost) < 0n || BigInt(cost)*2n !== BigInt(debit)) return error(503);
+      return Response.json({ owner, batch, cutoff, count, cost, debit, available, missing, ambiguous, applied, replayed },
+        { headers: { "cache-control": "no-store" } });
+    }
     const { request_id, owner, amount, replayed } = await response.json() as any;
     if (request_id !== match[1] || owner !== npub || amount !== "1000000000000000" || typeof replayed !== "boolean") return error(503);
     return Response.json({ request_id, owner, amount, replayed }, { headers: { "cache-control": "no-store" } });

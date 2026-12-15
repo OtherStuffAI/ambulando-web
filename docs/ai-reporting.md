@@ -1,6 +1,6 @@
 # AI reporting and manual personal credit
 
-Build `2026.12.15.2` identifies this release in `GET /health`. Health identifies the website build only. It does not probe the ledger.
+Build `2026.12.15.3` identifies this release in `GET /health`. Health identifies the website build only. It does not probe the ledger.
 
 The server uses `AI_REPORT_URL` (HTTPS origin, HTTP only for local testing) and `AI_REPORT_NSEC` (dedicated reporting identity authorized by the ledger). Only the public AI origin is exposed to signed-in admins for extension signing. Missing configuration or failed reporting returns a generic 503 for authorized requests. Reporting routes remain read-only.
 
@@ -12,7 +12,7 @@ The server uses `AI_REPORT_URL` (HTTPS origin, HTTP only for local testing) and 
 
 Web keeps its existing administrator login policy. AI self-credit has no fallback to Web administrators, AI administrators or any default owner. An unset or empty `SELF_CREDIT_NPUBS` disables all grants. Only the intended human public npub belongs in this AI setting. Membership gives no general admin rights.
 
-On `/admin/usage`, expand **My AI balance, history and USD 1,000 self-grant**. Check the personal npub and confirm each non-cash grant before signing with that account’s Nostr extension. A successful receipt refreshes personal balance and history. Grants appear as allocations. Trial includes their unspent credit, and available reflects all lots less holds and debt. Each new settled call appears as a debit. Historical waived calls retain their original treatment. If the response is uncertain, use **Retry** in the same browser profile. The pending UUID is stored per npub across reloads. Clearing site storage or changing browsers loses this protection. Check the ledger before starting another grant.
+On `/admin/usage`, expand **My AI balance, history and USD 1,000 self-grant**. Check the personal npub and confirm each non-cash grant before signing with that account’s Nostr extension. A successful receipt refreshes personal balance and history. Grants appear as allocations. Trial includes their unspent credit, and available reflects all lots less holds and debt. Each new settled call appears as a debit. Historical waivers remain unchanged unless separately settled. If the response is uncertain, use **Retry** in the same browser profile. The pending UUID is stored per npub across reloads. Clearing site storage or changing browsers loses this protection. Check the ledger before starting another grant.
 
 Set `BASE_URL` to the public Web origin behind a reverse proxy. Web requires a matching Origin and a Nostr admin session for `POST /api/admin/ai/self-credit`. The only body is `JSON.stringify({request_id: uuid})` with a lowercase UUID v4. The extension signs kind 27235 for POST to the `AI_REPORT_URL` origin at `/admin/v1/self-credit`, with a SHA-256 payload tag, fresh 32-character lowercase hex nonce and timestamp within 60 seconds. Web verifies and forwards the human’s Nostr authorization without redirecting or signing. AI independently enforces `SELF_CREDIT_NPUBS`, replay checks, the fixed amount and durable idempotency by actor and request ID. Each retry signs again. Reporting and allocation credentials have no new permissions.
 
@@ -38,3 +38,9 @@ the verified owner and scans all historical receipt pages for the UTC date
 range of zero-debit charges on that history page. Exact microsecond timestamp,
 agent, model and total tokens must match uniquely. Only the derived price
 is added to personal history. Incomplete matches leave the price unavailable.
+
+### Historical settlement in Web 2026.12.15.3
+
+In the personal credit panel on /admin/usage choose **Preview historical debits** and sign with the configured owner's extension. Share the count, receipt cost, 2× debit, available credit and exclusions with the manager for review before confirming. The preview considers settled personal waivers finished strictly before 2026-12-15T05:26:58Z. Missing, zero, fractional-pico or unsupported costs, manual resolutions and ambiguous waiver or receipt evidence are excluded. Other accounts, paid, pending and written-off calls are outside the preview.
+
+After review, verify a current preview, choose **Confirm historical debit**, check the account and amounts and sign again. Web forwards the exact signed body to AI through /api/admin/ai/historical. A changed batch or available credit requires a new preview. If the result is uncertain, reload and check personal history and the preview. Confirmed calls appear once on their original dates as paid. The actual ledger posting records the confirmation time.
