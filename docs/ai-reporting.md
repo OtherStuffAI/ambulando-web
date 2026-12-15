@@ -1,6 +1,6 @@
 # AI reporting and manual personal credit
 
-Build `2026.12.15.1` identifies this release in `GET /health`. Health identifies the website build only. It does not probe the ledger.
+Build `2026.12.15.2` identifies this release in `GET /health`. Health identifies the website build only. It does not probe the ledger.
 
 The server uses `AI_REPORT_URL` (HTTPS origin, HTTP only for local testing) and `AI_REPORT_NSEC` (dedicated reporting identity authorized by the ledger). Only the public AI origin is exposed to signed-in admins for extension signing. Missing configuration or failed reporting returns a generic 503 for authorized requests. Reporting routes remain read-only.
 
@@ -27,3 +27,14 @@ The signed analytics request also accepts optional `sort` (at, cost, retail, inp
 The browser reads `GET /api/admin/ai/usage?analytics=true&days=30`. Only this mode accepts optional exact `model`, `owner`, `agent`, `status` and opaque `cursor` parameters. Days allow 0 (all time), 1, 7, 30 and 90. Status allows paid, waived, pending and written_off. The server signs the existing admin POST with a boolean analytics flag, numeric days and null for omitted exact filters and cursor. The response contains total, models, daily, requests and next_cursor. The browser preserves signed integer pico-USD precision. Counts include exceptions. Amounts cover settled requests only. Unavailable costs and token counts remain unknown. Paid request variance subtracts twice recorded cost from debits.
 
 For local Chrome checks through a synthetic ledger use `USAGE_EVIDENCE=1 bun test ./scripts/browser-usage.test.ts` to save 360px and 1280px screenshots under ignored `tmp/docs/handoffs/`.
+
+### Historical prices in Web 2026.12.15.2
+
+Standard price adds twice the historical receipt cost to recorded paid debits.
+Only actual debits enter revenue, balances and estimated margin. Missing historical
+cost makes the affected standard total unavailable. The status filter retains
+the ledger wire value. The personal report lacks request IDs, so Web checks
+the verified owner and scans all historical receipt pages for the UTC date
+range of zero-debit charges on that history page. Exact microsecond timestamp,
+agent, model and total tokens must match uniquely. Only the derived price
+is added to personal history. Incomplete matches leave the price unavailable.

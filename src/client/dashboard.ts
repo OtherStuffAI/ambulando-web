@@ -1,5 +1,5 @@
 import type { Day, Model, Report, Spend } from "../analytics.ts";
-import { escapeText as esc, usd, paidVariance } from "./money.ts";
+import { escapeText as esc, usd, standardPrice, paidVariance } from "./money.ts";
 
 const columns = {
   model: "Model",
@@ -10,13 +10,13 @@ const columns = {
   input: "Input",
   output: "Output",
   paid_calls: "Paid",
-  waived_calls: "Waived",
+  waived_calls: "Historical",
   missing: "Missing",
   pending: "Pending",
   written_off: "Written off",
   mismatches: "Mismatches",
   paid_cost: "Paid cost",
-  waived_cost: "Waived cost",
+  waived_cost: "Historical cost",
   paid_off_ratio: "Off 2×",
   paid_2x_variance: "2× variance",
 };
@@ -68,7 +68,14 @@ function variance(r: Spend) {
   return `<span>Debits minus 2× cost · ${usd(delta)}</span>`;
 }
 
+function totals(t: Report["total"]) {
+  if (unsettled(t)) return "";
+  return `<div class="bill-caption">Settled · Standard price ${usd(standardPrice(t.waived_cost, t.retail ?? ""))} · Actual debit ${usd(t.retail)}</div>`;
+}
+
 function requestRows(r: Spend, i: number) {
+  const status = r.status === "waived" ? "Historical · No charge" : esc(r.status?.replace("_", " "));
+  const standard = usd(r.status === "waived" ? standardPrice(r.cost) : r.status === "paid" ? r.retail : null);
   const dimension = (key: "model" | "agent" | "owner") => {
     const v = r[key];
     const label = v && v.length > 20 ? v.slice(0, 10) + "…" + v.slice(-6) : v;
@@ -78,14 +85,14 @@ function requestRows(r: Spend, i: number) {
   };
   return `<tr><td><button data-detail="${i}" aria-expanded="false">${esc(r.at?.slice(0,10))} <span>${esc(r.at?.slice(11,19))}</span></button></td>
   <td>${dimension("model")}</td><td>${usd(r.cost)}</td><td>${dimension("agent")}</td><td>${dimension("owner")}</td>
-  <td><span class="${r.status === "paid" ? "settled" : "exception"}">${esc(r.status?.replace("_", " "))}</span></td>
+  <td><span class="${r.status === "paid" ? "settled" : "exception"}">${status}</span></td>
   <td>${count(r.input)}</td><td>${count(r.output)}</td>
-  <td>${usd(r.retail)}</td><td>${usd(r.margin)}</td></tr>
- <tr hidden><td colspan="10"><div class="bill-detail">
+  <td>${standard}</td><td>${usd(r.retail)}</td><td>${usd(r.margin)}</td></tr>
+ <tr hidden><td colspan="11"><div class="bill-detail">
  <span>Model · ${esc(r.model)}</span><span>Agent · ${esc(r.agent)}</span><span>Customer · ${esc(r.owner)}</span>
- <span>Provider cost · ${usd(r.cost)}</span><span>Status · ${esc(r.status?.replace("_"," "))}</span>
+ <span>Provider cost · ${usd(r.cost)}</span><span>Status · ${status}</span>
  <span>Request · ${esc(r.id)}</span><span>${esc(r.at)}</span>
- <span>Debits · ${usd(r.retail)}</span><span>Est. margin · ${usd(r.margin)}</span>
+ <span>Standard price · ${standard}</span><span>Actual debit · ${usd(r.retail)}</span><span>Est. margin · ${usd(r.margin)}</span>
  ${variance(r)}
  <span>Input · ${count(r.input)}</span><span>Output · ${count(r.output)}</span>
  <span>Cached · ${count(r.cached)}</span><span>Tariff · ${esc(r.tariff)}</span>
@@ -101,11 +108,11 @@ export function dashboard(
  <div class="bill-tabs">${["Calls", "Models", "Daily", "Summary"].map((v) => `<button data-view="${v}" aria-pressed="${v === "Calls"}">${v}</button>`).join("")}</div>
  <form class="bill-controls"><input type="search" aria-label="Search calls" maxlength="128" placeholder="Request ID, model, agent or customer">
  <select aria-label="Rolling period"><option value="1">24 hours</option><option value="7">7 days</option><option selected value="30">30 days</option><option value="90">90 days</option><option value="0">All time</option></select>
- <select aria-label="Status"><option value="">All statuses</option><option value="paid">Paid</option><option value="waived">Waived</option><option value="pending">Pending</option><option value="written_off">Written off</option></select>
+ <select aria-label="Status"><option value="">All statuses</option><option value="paid">Paid</option><option value="waived">Historical · No charge</option><option value="pending">Pending</option><option value="written_off">Written off</option></select>
  <label>From <input type="date"></label><label>To <input type="date"></label>
  <button type="submit">Apply</button><button type="reset">Reset</button><button type="button" data-refresh>Refresh</button></form>
  <div class="bill-filters"></div><div class="bill-results"></div><div role="status"></div>
- <details><summary>How billing works</summary><p>USD amounts cover settled calls. Calls include pending requests and write-offs. Debits are customer charges. Estimated margin deducts Tinfoil receipt costs, unverified against invoices. Missing costs make affected totals unavailable. Historical waived calls include provider costs.</p><p>Off 2× counts paid calls differing from twice receipt cost. Variance is paid debits minus twice paid cost. Mismatches compare ledger and call charges. Times use completion or creation in UTC. Daily bars show reported days.</p></details></div>
+ <details><summary>How billing works</summary><p>USD amounts cover settled calls. Calls include pending requests and write-offs. Debits are customer charges. Estimated margin deducts Tinfoil receipt costs, unverified against invoices. Missing costs make affected totals unavailable. Standard price uses twice the receipt cost for historical no-charge calls and the recorded debit for paid calls. Only actual debits count toward margin.</p><p>Off 2× counts paid calls differing from twice receipt cost. Variance is paid debits minus twice paid cost. Mismatches compare ledger and call charges. Times use completion or creation in UTC. Daily bars show reported days.</p></details></div>
  <details class="bill-customers"><summary>Customer summary · All time</summary><div></div></details>`;
   const legacy = root.querySelector<HTMLDetailsElement>(".bill-customers")!;
   legacy.addEventListener(
@@ -152,7 +159,8 @@ export function dashboard(
     status: "Status",
     input: "Input",
     output: "Output",
-    retail: "Debit",
+    standard: "Standard price",
+    retail: "Actual debit",
     margin: "Est. margin",
   };
 
@@ -164,13 +172,13 @@ export function dashboard(
       const start = pages.length * 25;
       const heading = Object.entries(headers)
         .map(([k, label]) => {
-          if (["model", "agent", "owner", "status"].includes(k))
+          if (["model", "agent", "owner", "status", "standard"].includes(k))
             return `<th>${label}</th>`;
           const active = order === k;
           return `<th aria-sort="${active ? (direction === "asc" ? "ascending" : "descending") : "none"}"><button data-order="${k}">${label} ${active ? (direction === "asc" ? "↑" : "↓") : "↕"}</button></th>`;
         })
         .join("");
-      results.innerHTML = `<div class="bill-nav"><span>${requests.length ? start + 1 + "–" + (start + requests.length) + " of " + count(r.total.calls) + " calls" : "No matching calls"} · USD</span>
+      results.innerHTML = `${totals(r.total)}<div class="bill-nav"><span>${requests.length ? start + 1 + "–" + (start + requests.length) + " of " + count(r.total.calls) + " calls" : "No matching calls"} · USD</span>
       <button data-default>Reset sort</button><button data-prev ${pages.length ? "" : "disabled"}>Previous</button><button data-next ${cursor ? "" : "disabled"}>Next</button></div>
       <div class="bill-scroll" tabindex="0"><table aria-label="Calls" class="calls"><thead><tr>${heading}</tr></thead><tbody>${requests.map(requestRows).join("")}</tbody></table></div>`;
       return;
@@ -205,7 +213,7 @@ export function dashboard(
       return;
     }
     results.innerHTML = `<div class="bill-metrics">${(["calls", "cost", "retail", "margin"] as const).map((k) => `<div>${columns[k]}<strong>${k === "calls" ? count(t.calls) : unsettled(t) ? "—" : usd(t[k])}</strong></div>`).join("")}</div>
- <div class="bill-caption">Paid ${count(t.paid_calls)} · Waived ${count(t.waived_calls)} · Missing costs ${count(t.missing)}</div>
+ <div class="bill-caption">Paid ${count(t.paid_calls)} · Historical ${count(t.waived_calls)} · Missing costs ${count(t.missing)}</div>${totals(t)}
  ${unsettled(t) ? "No settled spend" : chart(r.daily.filter((d) => !unsettled(d)))}
  <details><summary>Tokens &amp; reconciliation</summary><div class="bill-detail">${keys
    .slice(5)

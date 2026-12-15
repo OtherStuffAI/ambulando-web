@@ -35,7 +35,7 @@ test("usage renders exact amounts, older entries and incomplete operator costs",
         owner: { kind: "person", npub: s.adminNpub },
         available: "9007199254740993", held: "0", monthly: "0", purchased: "9007199254740993",
         trial: "0", adopted: "0", debt: "0", daily: [point], monthly_spend: [point], agents: [point], models: [point],
-        history: [{ at: "2026-12-12T12:00:00Z", kind: older ? "adjustment" : "charge", delta: "-1", agent: "<i>test</i>", model: "Model", tokens: 12 }],
+        history: [{ at:"2026-12-14T08:45:14Z", kind:"charge", delta:"0", standard_price:"11336000000", tokens:1229, model:"Kimi", agent:"A" }, { at: "2026-12-12T12:00:00Z", kind: older ? "adjustment" : "charge", delta: "-1", agent: "<i>test</i>", model: "Model", tokens: 12 }],
         next_before: older ? null : "45",
       } });
     });
@@ -46,6 +46,8 @@ test("usage renders exact amounts, older entries and incomplete operator costs",
     await usage.getByText("adjustment", { exact: true }).waitFor();
     expect(await usage.textContent()).toContain("$9007.199254740993");
     expect(await usage.textContent()).toContain("−$0.000000000001");
+    expect(await usage.textContent()).toContain("Standard price · $0.011336");
+    expect(await usage.textContent()).toContain("Actual debit · $0.00");
     expect(await usage.locator("i").count()).toBe(0);
     expect(await usage.locator("meter").count()).toBe(4);
     await page.reload();
@@ -76,7 +78,7 @@ test("usage renders exact amounts, older entries and incomplete operator costs",
     expect(report).toContain("2× paid receipt cost · Unavailable");
     expect(report).toContain("Est. margin · −$0.000027000001");
     expect(report).toContain("comparison unavailable on this report version");
-    expect(report).toContain("Metered for free · $0.000054");
+    expect(report).toContain("Standard price · Unavailable");
     expect(report).toContain("Paid calls differing from 2× · Unavailable");
     expect(report).toContain("2× paid receipt cost · $0.00008");
     expect(report).toContain("Paid debits minus 2× cost · −$0.000026");
@@ -129,6 +131,9 @@ for (const width of [360,1280]) test("admin spend through local ledger at "+widt
     expect(page.url()).toEndWith("/admin/usage");
     expect(await ui.locator("[data-detail]").count()).toBe(25);
     await capture(".usage-page","calls");
+    expect(await ui.innerText()).toContain("Historical · No charge");
+    expect(await ui.innerText()).not.toMatch(/waived/i);
+    expect(await ui.innerText()).toContain("Standard price");
     expect(await ui.locator(".calls tbody td").nth(2).textContent()).toContain("$0.00010502604");
     const costBox=await ui.locator(".calls tbody td").nth(2).boundingBox();
     expect(costBox!.x+costBox!.width).toBeLessThan(width);

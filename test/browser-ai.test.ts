@@ -126,7 +126,7 @@ test("usage renders exact amounts, older entries and incomplete operator costs",
     expect(report).toContain("2× paid receipt cost · Unavailable");
     expect(report).toContain("Est. margin · −$0.000027000001");
     expect(report).toContain("comparison unavailable on this report version");
-    expect(report).toContain("Metered for free · $0.000054");
+    expect(report).toContain("Standard price · Unavailable");
     expect(report).toContain("Paid calls differing from 2× · Unavailable");
     expect(report).toContain("2× paid receipt cost · $0.00008");
     expect(report).toContain("Paid debits minus 2× cost · −$0.000026");

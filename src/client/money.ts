@@ -21,3 +21,9 @@ export function paidVariance(retail: string | null, cost: string | null) {
     ? null
     : String(BigInt(retail) - 2n * BigInt(cost));
 }
+
+// All arithmetic stays in integer pico-USD. Paid calls retain their settled tariff.
+export function standardPrice(cost: string | null | undefined, paid = "0") {
+  if (cost == null || !/^\d+$/.test(cost) || !/^\d+$/.test(paid)) return null;
+  return String(BigInt(paid) + 2n * BigInt(cost));
+}

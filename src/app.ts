@@ -1,6 +1,7 @@
 import { CourseCredits, CourseCreditError, enrollmentId } from "./course-credit.ts";
 import { PRESET_AVATARS, presetAvatar, presetSvg, canonicalPreset } from "./preset-avatars.ts";
 import { creditUrl, selfCredit } from "./self-credit.ts";
+import { historyPrices } from "./history-prices.ts";
 import { analyticsQuery } from "./analytics.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { decodePointer, npubEncode, verifyEvent } from "applesauce-core/helpers";
@@ -472,7 +473,7 @@ export async function createApp(opts: AppOptions = {}) {
         if (operator) return json(await reports.operatorUsage(before));
         const report = await reports.usage(user.npub, before);
         if (report.owner?.kind !== "person" || report.owner.npub !== user.npub) throw new Error("Unexpected owner");
-        return json(report);
+        return json({ ...report, history: await historyPrices(reports, user.npub, report.history ?? []) });
       } catch {
         throw new HttpError(503, "AI reporting unavailable", "unavailable");
       }
