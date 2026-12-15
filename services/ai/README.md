@@ -6,9 +6,19 @@ Rust service for managed Tinfoil inference: a ciphertext-only EHBP relay and the
 - Money: BIGINT pico-USD retail; append-only `ledger_entries` (database triggers reject UPDATE/DELETE); immutable tariffs.
 - Admission: model-specific hold under an account row lock without a fixed floor, settlement from Tinfoil `X-Tinfoil-Usage-Metrics` under the call's frozen tariff; uncertainty stays `pending_reconcile`.
 
+## Manual personal credit
+
+Build `2026.12.15.1` disables self-credit unless the runtime setting `SELF_CREDIT_NPUBS` lists the authorized human public npub. Configure only the intended human. Reporter and allocator keys cannot overlap this list. Membership grants no general AI admin rights. Startup never issues credit. Historical release lots and ledger evidence remain intact.
+
+After explicit confirmation, the human signs NIP-98 kind 27235 for `POST /admin/v1/self-credit` on the AI public origin. Web forwards the exact bytes of `JSON.stringify({request_id: uuid})` using a lowercase canonical UUIDv4. Sign the absolute AI URL without query parameters, POST method, SHA-256 payload digest and a fresh 32-character lowercase hex nonce. Use `Authorization: Nostr <base64 event>` within 60 seconds. The AI rejects reused events.
+
+Each new request ID grants the signer USD 1,000 of non-expiring, non-cash trial credit in either payment mode. Debt is repaid first. The reserved source `self-credit:v1:<npub>:<request_id>` links the allocation to its actor, request and signed event ID. Allocators cannot issue or reverse these lots. No caller can specify a recipient or amount.
+
+The response contains `request_id`, `owner` (signer npub), `amount` (string `1000000000000000` in pico-USD) and boolean `replayed`. On uncertain delivery, sign again with the same request ID and a new nonce. Concurrent retries return one allocation. Refresh the personal usage report after success. Use a new ID only for a separately confirmed grant.
+
 ## Model holds
 
-The AI Postgres ledger reserves credit against the payer shared by all of their agents. No migration or new credit source is needed. Account and agent status use the lowest active reservation. The designated unlimited personal payer still needs a valid agent grant and a priced model. New calls for that payer reserve zero and record usage without drawing down credit. Use the tariff or HTTP 402 `minimum.pico_usd` for the exact model requirement.
+The AI Postgres ledger reserves credit against the payer shared by all of their agents. No migration or new credit source is needed. Account and agent status use the lowest active reservation. Every new call requires a valid grant, a priced model and sufficient available credit. Personal usage includes the settled debit for each call. Account, agent and customer reports return `unlimited: false`. Historical zero holds with an immutable waiver retain their original terms through reconciliation. Use the tariff or HTTP 402 `minimum.pico_usd` for the exact model requirement.
 
 For a single generation reserve the full context ceiling at the higher of cached and regular input rates plus the enforced output cap at the output rate. This deliberately allows for the two maxima independently. A lower requested cap reduces the reservation and the relay sets the same enforced output header for the upstream request. Unknown models, unsafe rates or limits and integer overflow prevent activation and admission.
 
@@ -42,7 +52,7 @@ The relay cannot inspect the EHBP body. It depends on [Tinfoil proxy enforcement
 Compare the same account scope and time range before drawing conclusions from Tinfoil totals. The report covers all settled calls. Pending calls and write-offs appear as counts only. The receipt field `cost_usd` provides an estimate of provider cost. Invoice verification requires separate provider records.
 
 * Customer debits sum lot consumption and new debt once per call. Charge mismatches flag differences from settlement records, including unexpected entries on unsettled calls. A missing or malformed waiver meter also flags the call.
-* The original reservation determines the split. A zero hold indicates a waived owner call. Its stored meter shows tariff value without a customer debit. Earlier paid calls remain in the paid group. Estimated margin subtracts both groups’ receipt costs from total debits.
+* The original reservation determines the split. A zero hold indicates a historical waived call. Its stored meter shows tariff value without a customer debit. Earlier paid calls remain in the paid group. Estimated margin subtracts both groups’ receipt costs from total debits.
 * `paid_2x_variance` subtracts twice the paid group's receipt cost from its debits in pico-USD. `paid_off_ratio` counts individual paid calls that differ from that benchmark, even if differences cancel. Frozen tariffs can legitimately differ from 2×.
 * A missing or unsupported receipt cost makes the affected group's cost and overall margin unavailable. A missing paid cost also makes both paid comparisons unavailable. A missing waived cost leaves the paid comparison intact.
 

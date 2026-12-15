@@ -157,6 +157,7 @@ async fn configured_env(mode: Mode, fund: bool, upstream_port: Option<u16>, paym
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let payer = payer(&pool).await;
     let config = Config {
         database_url: String::new(),
         public_base_url: base.clone(),
@@ -169,6 +170,7 @@ async fn configured_env(mode: Mode, fund: bool, upstream_port: Option<u16>, paym
         reporter_npubs: allocator_npubs.clone(),
         allocator_npubs,
         admin_npubs: vec![],
+        self_credit_npubs: vec![payer.npub.clone()],
         payment_mode: payment_mode.into(),
         max_request_bytes: 1024 * 1024,
         drain_timeout: Duration::from_secs(5),
@@ -181,7 +183,6 @@ async fn configured_env(mode: Mode, fund: bool, upstream_port: Option<u16>, paym
     let app = ambulando_ai::api::router(st);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let agent = nostr::key::Keys::generate();
-    let payer = payer(&pool).await;
     let grant = grant(&pool, &payer, &npub(&agent)).await;
     if fund {
         purchased(&pool, payer.account, 2500, "fund").await;
@@ -697,4 +698,85 @@ async fn reports_isolate_owners_and_reconcile_settlements() {
     assert!(gap["total"]["margin"].is_null());
     let missing: Value = get(&e.payer.keys,"limit=2").await.unwrap().json().await.unwrap();
     assert!(missing["daily"][0]["tokens"].is_null());
+}
+
+#[tokio::test]
+async fn signed_self_credit_is_personal_fixed_and_idempotent() {
+    use serde_json::json;
+    let service = nostr::key::Keys::generate();
+    let e = configured_env(Mode::Stream, false, None, "live", vec![npub(&service)]).await;
+    let url = format!("{}/admin/v1/self-credit", e.base);
+    let id = Uuid::new_v4();
+    let body = json!({"request_id":id}).to_string();
+    let sign = |keys: &nostr::key::Keys, data: &str| testsign::header(keys, &url, "POST", data.as_bytes(), now());
+    let post = |auth: String, data: &str| e.http.post(&url).header("authorization", auth)
+        .header("content-type", "application/json").body(data.to_owned()).send();
+    let keys = &e.payer.keys;
+    for denied in [&service, &e.agent, &nostr::key::Keys::generate()] {
+        assert_eq!(post(sign(denied, &body), &body).await.unwrap().status(), 403);
+    }
+    for invalid in [
+        json!({"request_id":id,"owner":npub(&e.agent)}).to_string(),
+        json!({"request_id":id,"amount":1}).to_string(),
+        json!({"request_id":Uuid::nil()}).to_string(),
+        format!("{body} "),
+    ] {
+        assert_eq!(post(sign(keys, &invalid), &invalid).await.unwrap().status(), 400);
+    }
+    for bad in [
+        sign(keys, "{}"),
+        testsign::header(keys, &url, "POST", body.as_bytes(), now()-61),
+        testsign::header(keys, &e.base, "POST", body.as_bytes(), now()),
+        testsign::header(keys, &url, "GET", body.as_bytes(), now()),
+    ] {
+        assert_eq!(post(bad, &body).await.unwrap().status(), 401);
+    }
+    for nonce in [None, Some("short"), Some("0123456789ABCDEF0123456789ABCDEF")] {
+        use base64::Engine;
+        use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+        let mut tags = vec![Tag::custom("u", [url.as_str()]), Tag::custom("method", ["POST"]),
+            Tag::custom("payload", [ambulando_ai::auth::sha256_hex(body.as_bytes())])];
+        if let Some(value) = nonce {
+            tags.push(Tag::custom("nonce", [value]));
+        }
+        let event = EventBuilder::new(Kind::HttpAuth, "").tags(tags).finalize(keys).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(event.as_json());
+        assert_eq!(post(format!("Nostr {encoded}"), &body).await.unwrap().status(), 401);
+    }
+    let admin = format!("{}/admin/v1/audit", e.base);
+    assert_eq!(e.http.get(&admin).header("authorization", testsign::header(keys, &admin, "GET", b"", now()))
+        .send().await.unwrap().status(), 403);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM lots").fetch_one(&e.pool).await.unwrap(), 0);
+    sqlx::query("UPDATE billing_accounts SET debt=123 WHERE id=$1").bind(e.payer.account).execute(&e.pool).await.unwrap();
+    let source = format!("self-credit:v1:{}:{id}", e.payer.npub);
+    let spoof = ledger::Allocation {
+        account_id: e.payer.account, kind: "purchased".into(), amount_cents: 2500,
+        period_start: None, period_end: None, source_ref: source.clone(), evidence: json!({"mode":"live"}),
+    };
+    assert!(matches!(ledger::allocate(&e.pool, spoof, &npub(&service), "live").await, Err(ledger::LedgerError::Forbidden)));
+    let first = sign(keys, &body);
+    let (a,b) = tokio::join!(post(first.clone(), &body), post(sign(keys, &body), &body));
+    let mut results = vec![];
+    for res in [a,b] {
+        results.push(res.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap());
+    }
+    results.sort_by_key(|v| v["replayed"].as_bool().unwrap());
+    for (v,replayed) in results.iter().zip([false,true]) {
+        assert_eq!(*v, json!({"request_id":id,"owner":e.payer.npub,"amount":"1000000000000000","replayed":replayed}));
+    }
+    assert_eq!(post(first, &body).await.unwrap().status(), 401);
+    assert!(matches!(ledger::reverse(&e.pool, "reverse", &source, 1000, &npub(&service)).await, Err(ledger::LedgerError::Forbidden)));
+    assert_eq!(post(sign(keys, &body), &body).await.unwrap().json::<Value>().await.unwrap()["replayed"], true);
+    let next = json!({"request_id":Uuid::new_v4()}).to_string();
+    assert_eq!(post(sign(keys, &next), &next).await.unwrap().json::<Value>().await.unwrap()["replayed"], false);
+    let report = format!("{}/v1/account/usage", e.base);
+    let usage = e.http.get(&report).header("authorization", testsign::header(keys, &report, "GET", b"", now()))
+        .send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(usage["trial"], "1999999999999877");
+    assert_eq!(usage["debt"], "0");
+    assert_eq!(usage["unlimited"], false);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM lots l JOIN ledger_entries e ON e.lot_id=l.id
+        WHERE e.kind='allocation' AND e.actor=$1 AND l.expires_at IS NULL AND l.evidence->>'source'='self-credit'
+        AND length(l.evidence->>'nip98_event_id')=64").bind(&e.payer.npub).fetch_one(&e.pool).await.unwrap();
+    assert_eq!(count, 2);
 }

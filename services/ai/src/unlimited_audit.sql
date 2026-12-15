@@ -14,7 +14,7 @@ WITH meters AS (
     WHERE c.hold_amount=0 AND c.state='settled'
 )
 SELECT count(*) settlements, coalesce(sum(metered),0)::text metered,
-       count(*) FILTER (WHERE owner_kind<>'person' OR owner_ref<>$1 OR payer_npub<>$1
+       count(*) FILTER (WHERE owner_kind<>'person' OR payer_npub<>owner_ref
           OR model<>tariff_model OR charge IS DISTINCT FROM 0 OR metered IS NULL
           OR metered IS DISTINCT FROM expected OR lot_delta<>0 OR debt_delta<>0 OR hold_delta<>0) mismatches
 FROM meters

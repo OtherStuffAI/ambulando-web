@@ -14,6 +14,7 @@ pub struct Config {
     pub router_host_ttl: Duration,
     pub allocator_npubs: Vec<String>,
     pub reporter_npubs: Vec<String>,
+    pub self_credit_npubs: Vec<String>,
     pub admin_npubs: Vec<String>,
     /// "test" or "live": allocations must carry matching payment evidence.
     pub payment_mode: String,
@@ -57,6 +58,10 @@ impl Config {
         let reporters = validate_npubs("REPORTER_NPUBS")?;
         let admins = validate_npubs("ADMIN_NPUBS")?;
         let allocators = validate_npubs("ALLOCATOR_NPUBS")?;
+        let self_credit_npubs = validate_npubs("SELF_CREDIT_NPUBS")?;
+        if self_credit_npubs.iter().any(|n| !n.starts_with("npub1") || reporters.contains(n) || allocators.contains(n)) {
+            return Err("SELF_CREDIT_NPUBS requires human npubs separate from reporting and allocator keys".into());
+        }
         if reporters.iter().any(|n| admins.contains(n) || allocators.contains(n)) {
             return Err("Reporting keys must be separate from administrator and allocator keys".into());
         }
@@ -71,6 +76,7 @@ impl Config {
             router_host_ttl: Duration::from_secs(num("ROUTER_HOST_TTL_SECS", 3600)?),
             allocator_npubs: allocators,
             reporter_npubs: reporters,
+            self_credit_npubs,
             admin_npubs: admins,
             payment_mode,
             max_request_bytes: num("MAX_REQUEST_BYTES", 8 * 1024 * 1024)?,

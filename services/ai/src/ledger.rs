@@ -131,13 +131,6 @@ async fn balances<'e, E: sqlx::PgExecutor<'e> + Copy>(ex: E, account: Uuid) -> L
 
 // ---------- accounts ----------
 
-// A personal billing identity, never an administrator role, workspace or agent identity.
-pub const UNLIMITED_OWNER: &str = "npub1jss47s4fvv6usl7tn6yp5zamv2u60923ncgfea0e6thkza5p7c3q0afmzy";
-
-fn unlimited_person(kind: &str, owner: &str) -> bool {
-    kind == "person" && owner == UNLIMITED_OWNER
-}
-
 pub async fn ensure_account(pool: &PgPool, owner_kind: &str, owner_ref: &str, admins: &[String]) -> LResult<Uuid> {
     if !matches!(owner_kind, "person" | "workspace") || owner_ref.is_empty() || owner_ref.len() > 200 {
         return Err(LedgerError::BadRequest("invalid account owner".into()));
@@ -171,9 +164,8 @@ pub async fn projection(pool: &PgPool, account: Uuid) -> LResult<Value> {
     let available = b.available();
     let owner_kind: String = row.get("owner_kind");
     let owner_ref: String = row.get("owner_ref");
-    let unlimited = unlimited_person(&owner_kind, &owner_ref);
-    let minimum = if unlimited { 0 } else { admission_minimum(pool).await? };
-    let state = if unlimited { "ok" } else if b.debt > 0 { "debt" } else if available >= minimum { "ok" } else { "insufficient_credit" };
+    let minimum = admission_minimum(pool).await?;
+    let state = if b.debt > 0 { "debt" } else if available >= minimum { "ok" } else { "insufficient_credit" };
     Ok(json!({
         "version": 1,
         "account_id": account,
@@ -187,7 +179,7 @@ pub async fn projection(pool: &PgPool, account: Uuid) -> LResult<Value> {
         "held": {"pico_usd": b.held.to_string(), "display": money::display(b.held), "open_calls": b.open_calls},
         "pending_reconcile": {"count": b.pending},
         "debt": money::amount(b.debt),
-        "unlimited": unlimited,
+        "unlimited": false,
         "admission": {"state": state, "minimum": money::amount(minimum)},
         "topup_options_usd_cents": money::TOPUP_OPTIONS_CENTS,
         "as_of": Utc::now(),
@@ -384,15 +376,13 @@ pub async fn revoke_grant(pool: &PgPool, id: Uuid, by: &str, evidence: Value) ->
 
 pub async fn agent_status(pool: &PgPool, agent: &str) -> LResult<Value> {
     let minimum = admission_minimum(pool).await?;
-    let rows = sqlx::query("SELECT g.*, a.owner_kind, a.owner_ref FROM grants g JOIN billing_accounts a ON g.account_id=a.id WHERE g.agent_npub=$1 ORDER BY g.created_at DESC LIMIT 50").bind(agent).fetch_all(pool).await?;
+    let rows = sqlx::query("SELECT g.* FROM grants g WHERE g.agent_npub=$1 ORDER BY g.created_at DESC LIMIT 50").bind(agent).fetch_all(pool).await?;
     let mut out = vec![];
     for r in rows {
         let mut g = grant_json(&r);
         let account: Uuid = r.get("account_id");
         let b = balances(pool, account).await?;
-        let unlimited = unlimited_person(r.get("owner_kind"), r.get("owner_ref")) && r.get::<&str,_>("payer_npub") == UNLIMITED_OWNER;
         let admission = match g["state"].as_str() {
-            Some("active") if unlimited => "ok",
             Some("active") if b.debt > 0 => "debt",
             Some("active") if b.available() >= minimum => "ok",
             Some("active") => "insufficient_credit",
@@ -401,7 +391,7 @@ pub async fn agent_status(pool: &PgPool, agent: &str) -> LResult<Value> {
         };
         g["admission"] = json!(admission);
         g["available_at_least_gate"] = json!(admission == "ok");
-        g["unlimited"] = json!(unlimited && admission == "ok");
+        g["unlimited"] = json!(false);
         out.push(g);
     }
     Ok(json!({"version": 1, "agent_npub": agent, "grants": out, "topup_options_usd_cents": money::TOPUP_OPTIONS_CENTS}))
@@ -440,7 +430,7 @@ pub async fn admit_with_limit(pool: &PgPool, req: AdmitRequest<'_>, requested_ma
     let mut tx = pool.begin().await?;
     let debt = lock_account(&mut tx, account).await?;
     // Re-read the grant under the account lock so a concurrent revocation is honoured.
-    let g = sqlx::query("SELECT g.agent_npub, g.payer_npub, g.expires_at, g.revoked_at, a.owner_kind, a.owner_ref FROM grants g JOIN billing_accounts a ON a.id=g.account_id WHERE g.id=$1").bind(req.grant_id).fetch_one(&mut *tx).await?;
+    let g = sqlx::query("SELECT g.agent_npub, g.expires_at, g.revoked_at FROM grants g WHERE g.id=$1").bind(req.grant_id).fetch_one(&mut *tx).await?;
     if g.get::<String, _>("agent_npub") != req.agent_npub {
         return Err(LedgerError::GrantInvalid("grant_not_for_agent"));
     }
@@ -459,10 +449,8 @@ pub async fn admit_with_limit(pool: &PgPool, req: AdmitRequest<'_>, requested_ma
         tariff.reservation().ok_or(LedgerError::ModelNotPriced)?;
         tariff.max_output_tokens = requested.min(i64::from(tariff.max_output_tokens)) as i32;
     }
-    let ceiling = tariff.reservation().ok_or(LedgerError::ModelNotPriced)?;
-    let unlimited = unlimited_person(g.get("owner_kind"), g.get("owner_ref")) && g.get::<&str,_>("payer_npub") == UNLIMITED_OWNER;
-    let required = if unlimited { 0 } else { ceiling };
-    if !unlimited && debt > 0 {
+    let required = tariff.reservation().ok_or(LedgerError::ModelNotPriced)?;
+    if debt > 0 {
         return Err(LedgerError::AccountDebt { debt });
     }
     let available = {
@@ -470,7 +458,7 @@ pub async fn admit_with_limit(pool: &PgPool, req: AdmitRequest<'_>, requested_ma
         let held: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(hold_amount),0)::bigint FROM calls WHERE account_id=$1 AND state IN ('held','dispatched','pending_reconcile')").bind(account).fetch_one(&mut *tx).await?;
         lots - held - debt
     };
-    if !unlimited && available < required {
+    if available < required {
         return Err(LedgerError::InsufficientCredit { available, required });
     }
     let ins = sqlx::query(
@@ -493,7 +481,7 @@ pub async fn admit_with_limit(pool: &PgPool, req: AdmitRequest<'_>, requested_ma
         drop(tx);
         return Err(replay_error(pool, req.call_id, req.agent_npub).await?.unwrap_or(LedgerError::Conflict("call_id_unavailable")));
     }
-    entry(&mut tx, account, "hold", None, 0, 0, required, Some(req.call_id), &format!("hold:{}", req.call_id), req.agent_npub, json!({"tariff": tariff.id, "model": req.model, "unlimited": unlimited, "output_cap": tariff.max_output_tokens})).await?;
+    entry(&mut tx, account, "hold", None, 0, 0, required, Some(req.call_id), &format!("hold:{}", req.call_id), req.agent_npub, json!({"tariff": tariff.id, "model": req.model, "unlimited": false, "output_cap": tariff.max_output_tokens})).await?;
     tx.commit().await?;
     Ok(Admitted { tariff, account_id: account })
 }
@@ -548,8 +536,7 @@ pub async fn release_unsent(pool: &PgPool, call: Uuid, reason: &str, after_dispa
     Ok(())
 }
 
-// A zero reservation is exclusive to the owner. Check the immutable grant
-// decision before waiving a charge. Old nonzero holds keep their historical terms.
+// Honor only historical waivers recorded on the original append-only hold.
 async fn bill(tx: &mut Tx<'_>, account: Uuid, call: Uuid, hold: i64, metered: i64, actor: &str) -> LResult<(i64, i64)> {
     if hold != 0 {
         return Ok((metered, charge(tx, account, call, metered, actor).await?));
@@ -557,8 +544,9 @@ async fn bill(tx: &mut Tx<'_>, account: Uuid, call: Uuid, hold: i64, metered: i6
     let waived: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM ledger_entries e JOIN billing_accounts a ON a.id=e.account_id
          WHERE e.account_id=$1 AND e.call_id=$2 AND e.kind='hold' AND e.hold_delta=0
-         AND e.memo->>'unlimited'='true' AND a.owner_kind='person' AND a.owner_ref=$3)")
-        .bind(account).bind(call).bind(UNLIMITED_OWNER).fetch_one(&mut **tx).await?;
+         AND e.memo->>'unlimited'='true' AND a.owner_kind='person' AND EXISTS (SELECT 1 FROM calls c JOIN grants g ON g.id=c.grant_id
+             WHERE c.id=e.call_id AND g.payer_npub=a.owner_ref))")
+        .bind(account).bind(call).fetch_one(&mut **tx).await?;
     if !waived {
         return Err(LedgerError::Forbidden);
     }
@@ -769,7 +757,22 @@ pub async fn resolve(pool: &PgPool, call: Uuid, admin: &str, resolution: &str, u
 
 // ---------- allocations ----------
 
-pub mod owner_trial;
+const SELF_CREDIT_PREFIX: &str = "self-credit:v1:";
+
+pub(crate) async fn self_credit(pool: &PgPool, actor: &str, request_id: Uuid, event_id: &str) -> LResult<Value> {
+    let account_id = ensure_account(pool, "person", actor, &[]).await?;
+    let allocation = Allocation {
+        account_id,
+        source_ref: format!("{SELF_CREDIT_PREFIX}{actor}:{request_id}"),
+        kind: "trial".into(),
+        amount_cents: 100_000,
+        period_start: None,
+        period_end: None,
+        evidence: json!({"source":"self-credit", "request_id":request_id, "nip98_event_id":event_id}),
+    };
+    let lot = apply_allocation(pool, allocation, actor, Some(actor)).await?;
+    Ok(json!({"request_id":request_id, "owner":actor, "amount":lot["amount"]["pico_usd"], "replayed":lot["replayed"]}))
+}
 
 pub struct Allocation {
     pub source_ref: String,
@@ -819,13 +822,13 @@ pub async fn allocate(pool: &PgPool, a: Allocation, actor: &str, payment_mode: &
     if a.evidence.get("mode").and_then(Value::as_str) != Some(payment_mode) {
         return Err(LedgerError::BadRequest(format!("evidence.mode must be {payment_mode}")));
     }
-    if a.source_ref.starts_with("test:owner-trial:") {
+    if a.source_ref.starts_with(SELF_CREDIT_PREFIX) || a.source_ref.starts_with("test:owner-trial:") {
         return Err(LedgerError::Forbidden);
     }
     apply_allocation(pool, a, actor, None).await
 }
 
-// Shared transaction for validated allocator requests and the release-only owner grant.
+// Shared transaction for validated allocator requests and signed personal self-credit.
 async fn apply_allocation(pool: &PgPool, a: Allocation, actor: &str, owner: Option<&str>) -> LResult<Value> {
     let amount = money::cents_to_pico(a.amount_cents).ok_or_else(|| LedgerError::BadRequest("amount overflow".into()))?;
     let ph = params_hash(&json!({"account": a.account_id, "kind": a.kind, "amount": a.amount_cents, "ps": a.period_start, "pe": a.period_end}));
@@ -874,6 +877,7 @@ async fn lot_view(pool: &PgPool, id: Uuid, replayed: bool) -> LResult<Value> {
 
 pub async fn reverse(pool: &PgPool, source_ref: &str, allocation_ref: &str, amount_cents: i64, actor: &str) -> LResult<Value> {
     let amount = money::cents_to_pico(amount_cents).filter(|a| *a > 0).ok_or_else(|| LedgerError::BadRequest("invalid amount".into()))?;
+    if allocation_ref.starts_with(SELF_CREDIT_PREFIX) { return Err(LedgerError::Forbidden); }
     let lot = sqlx::query("SELECT id, account_id, amount FROM lots WHERE source_ref=$1").bind(allocation_ref).fetch_optional(pool).await?.ok_or(LedgerError::NotFound)?;
     let (lot_id, account): (Uuid, Uuid) = (lot.get("id"), lot.get("account_id"));
     let ph = params_hash(&json!({"lot": lot_id, "amount": amount_cents}));
@@ -951,12 +955,9 @@ pub async fn audit(pool: &PgPool) -> LResult<Value> {
          FROM calls WHERE state IN ('held', 'dispatched', 'pending_reconcile')")
         .fetch_one(pool).await?;
     let pending: i64 = outstanding.get("pending");
-    let unlimited_accounts: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM billing_accounts WHERE owner_kind='person' AND owner_ref=$1")
-        .bind(UNLIMITED_OWNER).fetch_one(pool).await?;
-    let meters = sqlx::query(include_str!("unlimited_audit.sql")).bind(UNLIMITED_OWNER).fetch_one(pool).await?;
+    let meters = sqlx::query(include_str!("unlimited_audit.sql")).fetch_one(pool).await?;
     let mismatches: i64 = meters.get("mismatches");
-    Ok(json!({"unlimited_accounts": unlimited_accounts,
+    Ok(json!({"unlimited_accounts": 0,
               "held_calls": outstanding.get::<i64,_>("held"),
               "dispatched_calls": outstanding.get::<i64,_>("dispatched"),
               "oldest_pending_seconds": outstanding.get::<Option<i64>,_>("oldest"), "unlimited_meter_mismatches": mismatches,

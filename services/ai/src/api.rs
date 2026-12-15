@@ -133,6 +133,7 @@ pub fn router(st: Shared) -> Router {
         .route("/admin/v1/calls/{id}/resolve", post(admin_resolve))
         .route("/admin/v1/tariffs", post(admin_tariff))
         .route("/admin/v1/tariffs/activate", post(admin_activate))
+        .route("/admin/v1/self-credit", post(self_credit))
         .route("/admin/v1/expire", post(admin_expire))
         .layer(DefaultBodyLimit::max(limit))
         .with_state(st)
@@ -515,6 +516,25 @@ async fn internal_reversal(State(st): State<Shared>, method: Method, uri: Uri, h
 
 // ---------- admin ----------
 
+async fn self_credit(State(st): State<Shared>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Json<Value>> {
+    let v = authenticate(&st, &method, &uri, &headers, &body).await?;
+    require(&st.config.self_credit_npubs, &v.npub)?;
+    let mut nonces = v.event_json["tags"].as_array().into_iter().flatten().filter(|tag| tag[0] == "nonce");
+    if !nonces.next().and_then(|t| t[1].as_str()).is_some_and(|s| {
+        s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }) || nonces.next().is_some() {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "unauthenticated", "One signed nonce required."));
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request { request_id: Uuid }
+    let Request { request_id } = parse_json(&body)?;
+    if uri.query().is_some() || request_id.get_version_num() != 4 || request_id.get_variant() != uuid::Variant::RFC4122 || body.as_ref() != json!({"request_id": request_id}).to_string().as_bytes() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad_request", "Canonical request_id body required."));
+    }
+    Ok(Json(ledger::self_credit(&st.pool, &v.npub, request_id, &v.event_id).await?))
+}
+
 async fn admin(st: &AppState, method: &Method, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> ApiResult<Verified> {
     let v = authenticate(st, method, uri, headers, body).await?;
     require(&st.config.admin_npubs, &v.npub)?;
@@ -601,7 +621,7 @@ async fn customer_report(st: &AppState, owner: &str, page: UsagePage) -> ApiResu
         return Err(LedgerError::BadRequest("Invalid usage page".into()).into());
     }
     let report: Value = sqlx::query_scalar(include_str!("customer.sql"))
-        .bind(owner).bind(page.before).bind(limit).bind(ledger::UNLIMITED_OWNER)
+        .bind(owner).bind(page.before).bind(limit)
         .fetch_one(&st.pool).await.map_err(LedgerError::from)?;
     Ok(([("cache-control","private, no-store")], Json(report)).into_response())
 }
