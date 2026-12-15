@@ -256,11 +256,11 @@ export async function createApp(opts: AppOptions = {}) {
     const path = url.pathname;
     const m = req.method;
 
-    if (path === "/api/admin/ai/self-credit") {
+    if (path === "/api/admin/ai/self-credit" || path === "/api/admin/ai/historical") {
       if (m !== "POST") throw new HttpError(405, "POST required");
       const { user } = await requireAdmin(req);
       if (req.headers.get("origin") !== new URL(origin(req)).origin) throw new HttpError(403, "Invalid origin");
-      return selfCredit(req, creditUrl(config.aiReportUrl), user.pubkey, user.npub);
+      return selfCredit(req, creditUrl(config.aiReportUrl), user.pubkey, user.npub, path.endsWith("/historical"));
     }
 
     // CSRF defence: state-changing calls must be same-origin JSON (webhook is signature-authenticated).
@@ -680,7 +680,7 @@ export async function createApp(opts: AppOptions = {}) {
     const url = new URL(req.url);
     try {
       if (url.pathname === "/health") {
-        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.15.2" });
+        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.15.3" });
       }
       if (url.pathname === "/_app/app.css") return new Response(APP_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache" } });
       if (url.pathname === "/_app/client.js") return new Response(await clientBundle(), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });

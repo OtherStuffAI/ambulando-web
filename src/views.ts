@@ -187,7 +187,11 @@ export function adminPage(user: PageCtx["user"], usage = false, creditUrl = "") 
     <summary>My AI balance, history and USD 1,000 self-grant</summary>
     <p>Manual, non-cash AI credit for my personal account only. This adds no sales revenue. · ${esc(user.npub)}</p>
     <button type="button" class="btn btn-primary" disabled>Grant myself USD 1,000</button>
-    <p role="status"></p><div id="personal-report"></div>
+    <p role="status"></p>
+    <button type="button" class="btn" data-preview disabled>Preview historical debits</button>
+    <p data-estimate aria-live="polite"></p>
+    <button type="button" class="btn" data-apply hidden>Confirm historical debit</button>
+    <div id="personal-report"></div>
   </details><div id="operator-usage" data-npub="${esc(user.npub)}"></div><a href="https://dash.tinfoil.sh" target="_blank" rel="noopener noreferrer">Compare with Tinfoil dashboard ↗</a></section>`;
   return `<section class="wrap section"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Training admin</h1></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><a class="btn btn-primary" href="/admin/usage">AI Usage &amp; Billing · All customers →</a><div id="admin-root" aria-live="polite">Loading…</div></section>`;
 }

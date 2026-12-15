@@ -1,6 +1,6 @@
 # AI reporting and manual personal credit
 
-Build `2026.12.15.2` identifies this release in `GET /health`. Health identifies the website build only. It does not probe the ledger.
+Build `2026.12.15.3` identifies this release in `GET /health`. Health identifies the website build only. It does not probe the ledger.
 
 The server uses `AI_REPORT_URL` (HTTPS origin, HTTP only for local testing) and `AI_REPORT_NSEC` (dedicated reporting identity authorized by the ledger). Only the public AI origin is exposed to signed-in admins for extension signing. Missing configuration or failed reporting returns a generic 503 for authorized requests. Reporting routes remain read-only.
 
@@ -36,3 +36,9 @@ the verified owner and scans all historical receipt pages for the UTC date
 range of zero-debit charges on that history page. Exact microsecond timestamp,
 agent, model and total tokens must match uniquely. Only the derived price
 is added to personal history. Incomplete matches leave the price unavailable.
+
+### Historical settlement in Web 2026.12.15.3
+
+In the personal credit panel on /admin/usage choose **Preview historical debits** and sign with the configured owner's extension. Share the count, receipt cost, 2× debit, available credit and exclusions with the manager for review before confirming. The preview considers settled personal waivers finished strictly before 2026-12-15T05:26:58Z. Missing, zero, fractional-pico or unsupported costs, manual resolutions and ambiguous waiver or receipt evidence are excluded. Other accounts, paid, pending and written-off calls are outside the preview.
+
+After review, verify a current preview, choose **Confirm historical debit**, check the account and amounts and sign again. Web forwards the exact signed body to AI through /api/admin/ai/historical. A changed batch or available credit requires a new preview. If the result is uncertain, reload and check personal history and the preview. Confirmed calls appear once on their original dates as paid. The actual ledger posting records the confirmation time.
