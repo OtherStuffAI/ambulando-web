@@ -11,7 +11,7 @@ export function creditUrl(base?: string) {
   } catch { return ""; }
 }
 
-function signedBy(authorization: string, pubkey: string, url: string, raw: string) {
+export function signedBy(authorization: string, pubkey: string, url: string, raw: string) {
   if (authorization.length > 4096 || !/^Nostr [A-Za-z0-9+/]+={0,2}$/.test(authorization)) return false;
   try {
     const bytes = Buffer.from(authorization.slice(6), "base64");

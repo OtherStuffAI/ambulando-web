@@ -68,7 +68,7 @@ export function initCredit(root: HTMLDetailsElement, refresh: () => void) {
   };
 }
 
-async function authorize(signer: any, owner: string, url: string, body: string) {
+export async function authorize(signer: any, owner: string, url: string, body: string) {
   const payload = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body))));
   const event = await signer.signEvent({
     kind: 27235, content: "", created_at: Math.floor(Date.now()/1000),

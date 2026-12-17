@@ -270,3 +270,6 @@ nav a.nav-user{display:inline-flex;align-items:center;gap:8px}
  .calls [data-filter=model]{width:88px;white-space:normal;line-height:1.3}
  .calls td:nth-child(3){font-size:12px}
 }
+#models {overflow-wrap:anywhere}
+#models [role=status] {white-space:pre-line}
+#models [hidden] {display:none}

@@ -1,3 +1,4 @@
+import { windows } from "./tariff.ts";
 export interface PageCtx {
   user: {
     npub: string; displayName: string; avatarUrl: string; agentName: string; agentNpub: string; agentAvatar: string; agentRole: string; hasAgentKey: boolean;
@@ -183,7 +184,7 @@ ${user.hasAgentKey ? `<label class="check"><input type="checkbox" id="cos-regen"
 
 export function adminPage(user: PageCtx["user"], usage = false, creditUrl = "") {
   if (!user?.isAdmin) return `<section class="wrap section narrow"><div class="card form"><p class="eyebrow">Admin</p><h1>Admin sign in</h1><p>Sign in with your Nostr key to continue.${user ? " You are signed in, but not as an admin npub." : ""}</p><button class="btn btn-primary" type="button" data-nostr-login>Sign in with Nostr extension</button><div class="form-error" id="nostr-error" role="alert" hidden></div></div></section>`;
-  if (usage) return `<section class="usage-page"><h1><a href="/admin">Admin</a> / AI usage</h1><details id="personal-credit" class="usage card" data-npub="${esc(user.npub)}" data-url="${esc(creditUrl)}">
+  if (usage) return `<section class="usage-page"><h1><a href="/admin">Admin</a> / AI usage</h1><a href="/admin/models">Models</a><details id="personal-credit" class="usage card" data-npub="${esc(user.npub)}" data-url="${esc(creditUrl)}">
     <summary>My AI balance, history and USD 1,000 self-grant</summary>
     <p>Manual, non-cash AI credit for my personal account only. This adds no sales revenue. · ${esc(user.npub)}</p>
     <button type="button" class="btn btn-primary" disabled>Grant myself USD 1,000</button>
@@ -193,9 +194,29 @@ export function adminPage(user: PageCtx["user"], usage = false, creditUrl = "") 
     <button type="button" class="btn" data-apply hidden>Confirm historical debit</button>
     <div id="personal-report"></div>
   </details><div id="operator-usage" data-npub="${esc(user.npub)}"></div><a href="https://dash.tinfoil.sh" target="_blank" rel="noopener noreferrer">Compare with Tinfoil dashboard ↗</a></section>`;
-  return `<section class="wrap section"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Training admin</h1></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><a class="btn btn-primary" href="/admin/usage">AI Usage &amp; Billing · All customers →</a><div id="admin-root" aria-live="polite">Loading…</div></section>`;
+  return `<section class="wrap section"><div class="admin-head"><div><p class="eyebrow">Admin</p><h1>Training admin</h1></div><div class="tabs" role="tablist"><button class="tab" data-tab="cohorts" role="tab">Cohorts</button><button class="tab" data-tab="stripe" role="tab">Stripe settings</button></div></div><a class="btn btn-outline" href="/admin/models">Models</a><a class="btn btn-primary" href="/admin/usage">AI Usage &amp; Billing · All customers →</a><div id="admin-root" aria-live="polite">Loading…</div></section>`;
 }
 
 export function notFoundPage() {
   return `<section class="wrap section narrow"><div class="card form"><h1>Not found</h1><p class="muted">We couldn't find that page.</p><a class="btn btn-primary" href="/courses">See courses</a></div></section>`;
+}
+
+export function modelsPage(user: PageCtx["user"], url: string) {
+  if (!user?.isAdmin) return adminPage(user);
+  return `<section class="wrap section form" id="models" data-url="${esc(url)}" data-npub="${esc(user.npub)}">
+  <p class="eyebrow"><a href="/admin">Admin</a> / Managed Tinfoil</p><h1>Models</h1>
+  <h2>Active tariffs</h2><div class="form" data-active>Loading…</div>
+  <form class="card form" autocomplete="off">
+    <h2>Prepare a retail tariff</h2>
+    <p>Enter pico-USD per token. 1,000,000 equals USD 1 per million tokens. Verify all three customer rates and the output cap before signing.</p>
+    <label>Model<select required name="model"><option value="">Choose a supported ID</option>
+    ${Array.from(windows.keys(), id => `<option>${id}</option>`).join("")}</select></label>
+    <label>Immutable tariff ID<input required name="id" maxlength="128" pattern="[a-zA-Z0-9._\\-]+"></label>
+    ${["Input", "Cached input", "Output", "Maximum output tokens"].map((label, i) =>
+      `<label>${label}<input required inputmode="numeric" pattern="[1-9][0-9]*" name="${["input_pico_per_token","cached_input_pico_per_token","output_pico_per_token","max_output_tokens"][i]}"></label>`).join("")}
+    <label>Pricing source and policy<input name="notes" required maxlength="500"></label>
+    <button disabled class="btn btn-outline">Review and install</button>
+  </form>
+  <div role="status"></div><button hidden class="btn btn-primary" data-activate>Activate installed tariff</button>
+  </section>`;
 }

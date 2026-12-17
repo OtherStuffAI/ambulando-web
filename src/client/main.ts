@@ -1,3 +1,4 @@
+import { initModels } from "./models.ts";
 import { initCredit } from "./credit.ts";
 import { initUsage } from "./usage.ts";
 import { generateSecretKey, getPublicKey } from "applesauce-core/helpers/keys";
@@ -165,7 +166,7 @@ function startReport(root: HTMLElement, npub: string, operator = false) {
   }, operator);
 }
 window.addEventListener("pageshow", event => {
-  if (event.persisted && $("#account-root, #operator-usage")) location.reload();
+  if (event.persisted && $("#account-root, #operator-usage, #models")) location.reload();
 });
 
 const accountRoot = $("#account-root");
@@ -375,6 +376,8 @@ async function fileToAvatar(file: File): Promise<string> {
 const credit = document.querySelector<HTMLDetailsElement>("#personal-credit");
 if (credit) initCredit(credit, () => startReport($("#personal-report")!, credit.dataset.npub!));
 
+const modelsRoot = $("#models");
+if (modelsRoot) initModels(modelsRoot);
 const operatorUsage = $("#operator-usage");
 if (operatorUsage) startReport(operatorUsage, operatorUsage.dataset.npub!, true);
 

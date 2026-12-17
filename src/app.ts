@@ -1,3 +1,4 @@
+import { models } from "./models.ts";
 import { creditUrl, selfCredit } from "./self-credit.ts";
 import { historyPrices } from "./history-prices.ts";
 import { analyticsQuery } from "./analytics.ts";
@@ -51,6 +52,7 @@ export function maskKey(key: string | null): string | null {
 
 export async function createApp(opts: AppOptions = {}) {
   const config = loadConfig(opts.config);
+  const tariffsUrl = creditUrl(config.aiReportUrl).replace(/self-credit$/, "tariffs");
   const reports = config.aiReportUrl && config.aiReportSecret
     ? new AiReporter(config.aiReportUrl, config.aiReportSecret) : null;
   let nstack = opts.nstack;
@@ -255,6 +257,14 @@ export async function createApp(opts: AppOptions = {}) {
   async function api(req: Request, url: URL): Promise<Response> {
     const path = url.pathname;
     const m = req.method;
+
+    if (path === "/api/admin/ai/tariffs" || path === "/api/admin/ai/tariffs/activate") {
+      const activate = path.endsWith("/activate");
+      if (m !== "POST" && (activate || m !== "GET")) throw new HttpError(405, "Unsupported method");
+      const { user } = await requireAdmin(req);
+      if (m === "POST" && req.headers.get("origin") !== new URL(origin(req)).origin) throw new HttpError(403, "Invalid origin");
+      return models(req, tariffsUrl, user.pubkey, activate);
+    }
 
     if (path === "/api/admin/ai/self-credit" || path === "/api/admin/ai/historical") {
       if (m !== "POST") throw new HttpError(405, "POST required");
@@ -630,7 +640,7 @@ export async function createApp(opts: AppOptions = {}) {
   }
 
   // ---------- pages & static ----------
-  const PAGE_ROUTES = /^\/(?:$|courses(?:\/[a-z0-9-]+(?:\/enrol(?:\/complete)?)?)?$|login$|account$|admin(?:\/usage)?$)/;
+  const PAGE_ROUTES = /^\/(?:$|courses(?:\/[a-z0-9-]+(?:\/enrol(?:\/complete)?)?)?$|login$|account$|admin(?:\/(?:usage|models))?$)/;
   async function pages(req: Request, url: URL): Promise<Response | null> {
     const path = url.pathname.replace(/\/+$/, "") || "/";
     if (!PAGE_ROUTES.test(path)) return null; // static assets never touch NStack
@@ -638,7 +648,7 @@ export async function createApp(opts: AppOptions = {}) {
     const ctx = { user: s ? userView(s.user, s.isAdmin) : null, adminNpubs: config.adminNpubs, relays: config.nostrRelays };
     const html = (status: number, title: string, page: string, bodyHtml: string) =>
       new Response(renderPage(title, page, bodyHtml, ctx), { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
-    const { homePage, catalogPage, coursePage, enrolPage, completePage, loginPage, accountPage, adminPage, notFoundPage } = await import("./views.ts");
+    const { homePage, catalogPage, coursePage, enrolPage, completePage, loginPage, accountPage, adminPage, modelsPage, notFoundPage } = await import("./views.ts");
 
     if (path === "/") return html(200, "Work with AI, Stay Sane", "home", homePage());
     if (path === "/courses") {
@@ -660,6 +670,7 @@ export async function createApp(opts: AppOptions = {}) {
     }
     if (path === "/login") return html(200, "Sign in", "login", loginPage());
     if (path === "/account") return html(200, "Your account", "account", accountPage(ctx.user));
+    if (path === "/admin/models") return html(200, "Models", "admin", modelsPage(ctx.user, tariffsUrl));
     if (path === "/admin/usage") return html(200, "AI usage", "admin", adminPage(ctx.user, true, creditUrl(config.aiReportUrl)));
     if (path === "/admin") return html(200, "Admin", "admin", adminPage(ctx.user));
     return null;
@@ -680,7 +691,7 @@ export async function createApp(opts: AppOptions = {}) {
     const url = new URL(req.url);
     try {
       if (url.pathname === "/health") {
-        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.15.3" });
+        return json({ status: "ok", app: "ambulando-web", artifactVersion: "v7", build: "2026.12.17.1" });
       }
       if (url.pathname === "/_app/app.css") return new Response(APP_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache" } });
       if (url.pathname === "/_app/client.js") return new Response(await clientBundle(), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });
