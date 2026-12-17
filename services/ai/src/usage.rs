@@ -31,7 +31,7 @@ impl Tariff {
     fn context_limit(&self) -> Option<i64> {
         match self.model.as_str() {
             "gpt-oss-120b" => Some(131_072),
-            "deepseek-v4-1-flash" | "glm-5-3" | "kimi-k3-1-pro" => Some(1_048_576),
+            "deepseek-v4-1-flash-1214" | "deepseek-v4-1-flash" | "glm-5-3" | "kimi-k3-1-pro" => Some(1_048_576),
             _ => None,
         }
     }
@@ -218,6 +218,22 @@ mod tests {
         ] {
             assert_eq!(parse(&invalid), Err("duplicate_usage_field"));
         }
+    }
+
+    #[test]
+    fn exact_1214_context_and_checked_reservation() {
+        let mut tariff = t();
+        tariff.model = "deepseek-v4-1-flash-1214".into();
+        tariff.input = 1_200_000;
+        tariff.cached_input = Some(20_000);
+        tariff.output = 2_900_000;
+        tariff.max_output_tokens = 8192;
+        assert_eq!(tariff.reservation(), Some(1_048_576 * 1_200_000 + 8192 * 2_900_000));
+        tariff.max_output_tokens = 1_048_577;
+        assert_eq!(tariff.reservation(), None);
+        tariff.max_output_tokens = 8192;
+        tariff.model.push('x');
+        assert_eq!(tariff.reservation(), None);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { models } from "./models.ts";
 import { CourseCredits, CourseCreditError, enrollmentId } from "./course-credit.ts";
 import { PRESET_AVATARS, presetAvatar, presetSvg, canonicalPreset } from "./preset-avatars.ts";
 import { creditUrl, selfCredit } from "./self-credit.ts";
@@ -60,6 +61,7 @@ export function maskKey(key: string | null): string | null {
 
 export async function createApp(opts: AppOptions = {}) {
   const config = loadConfig(opts.config);
+  const tariffsUrl = creditUrl(config.aiReportUrl).replace(/self-credit$/, "tariffs");
   let nstack = opts.nstack;
   if (!nstack) {
     if (!config.nstack) throw new Error("NStack is not configured: set NSTACK_URL, NSTACK_OWNER_NPUB, NSTACK_APP_NPUB and NSTACK_APP_NSEC");
@@ -324,6 +326,14 @@ export async function createApp(opts: AppOptions = {}) {
   async function api(req: Request, url: URL): Promise<Response> {
     const path = url.pathname;
     const m = req.method;
+
+    if (path === "/api/admin/ai/tariffs" || path === "/api/admin/ai/tariffs/activate") {
+      const activate = path.endsWith("/activate");
+      if (m !== "POST" && (activate || m !== "GET")) throw new HttpError(405, "Unsupported method");
+      const { user } = await requireAdmin(req);
+      if (m === "POST" && req.headers.get("origin") !== new URL(origin(req)).origin) throw new HttpError(403, "Invalid origin");
+      return models(req, tariffsUrl, user.pubkey, activate);
+    }
 
     if (path === "/api/admin/ai/self-credit" || path === "/api/admin/ai/historical") {
       if (m !== "POST") throw new HttpError(405, "POST required");
@@ -884,7 +894,7 @@ export async function createApp(opts: AppOptions = {}) {
   }
 
   // ---------- pages & static ----------
-  const PAGE_ROUTES = /^\/(?:$|courses(?:\/[a-z0-9-]+(?:\/enrol(?:\/complete)?)?)?$|login$|account$|admin(?:\/usage)?$|setup\/[0-9a-f-]{36}$)/;
+  const PAGE_ROUTES = /^\/(?:$|courses(?:\/[a-z0-9-]+(?:\/enrol(?:\/complete)?)?)?$|login$|account$|admin(?:\/(?:usage|models))?$|setup\/[0-9a-f-]{36}$)/;
   async function pages(req: Request, url: URL): Promise<Response | null> {
     const path = url.pathname.replace(/\/+$/, "") || "/";
     if (!PAGE_ROUTES.test(path)) return null; // static assets never touch NStack
@@ -892,7 +902,7 @@ export async function createApp(opts: AppOptions = {}) {
     const ctx = { user: s ? userView(s.user, s.isAdmin) : null, adminNpubs: config.adminNpubs, relays: config.nostrRelays, nstackUrl: config.nstack?.baseUrl };
     const html = (status: number, title: string, page: string, bodyHtml: string) =>
       new Response(renderPage(title, page, bodyHtml, ctx), { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
-    const { homePage, catalogPage, coursePage, enrolPage, completePage, loginPage, accountPage, adminPage, notFoundPage } = await import("./views.ts");
+    const { homePage, catalogPage, coursePage, enrolPage, completePage, loginPage, accountPage, adminPage, modelsPage, notFoundPage } = await import("./views.ts");
 
     if (path === "/") return html(200, "Work with AI, Stay Sane", "home", homePage());
     if (path === "/courses") {
@@ -916,6 +926,7 @@ export async function createApp(opts: AppOptions = {}) {
     if (path === "/account") return html(200, "Your account", "account", accountPage(ctx.user, s?.method));
     const setupMatch = path.match(/^\/setup\/([0-9a-f-]{36})$/);
     if (setupMatch) return html(200, "Ambulando Cloud setup", "setup", ctx.user ? setupPage(setupMatch[1], url.searchParams.get("return") === "app" ? "app" : "web") : accountPage(null));
+    if (path === "/admin/models") return html(200, "Models", "admin", modelsPage(ctx.user, tariffsUrl));
     if (path === "/admin/usage") return html(200, "AI usage", "admin", adminPage(ctx.user, true, creditUrl(config.aiReportUrl)));
     if (path === "/admin") return html(200, "Admin", "admin", adminPage(ctx.user));
     return null;

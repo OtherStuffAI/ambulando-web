@@ -134,6 +134,7 @@ impl relay::UpstreamPolicy for LoopbackPolicy {
 }
 
 struct Env {
+    admin: nostr::key::Keys,
     base: String,
     pool: sqlx::PgPool,
     agent: nostr::key::Keys,
@@ -158,6 +159,7 @@ async fn configured_env(mode: Mode, fund: bool, upstream_port: Option<u16>, paym
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let payer = payer(&pool).await;
+    let admin = nostr::key::Keys::generate();
     let config = Config {
         database_url: String::new(),
         public_base_url: base.clone(),
@@ -169,7 +171,7 @@ async fn configured_env(mode: Mode, fund: bool, upstream_port: Option<u16>, paym
         router_host_ttl: Duration::from_secs(60),
         reporter_npubs: allocator_npubs.clone(),
         allocator_npubs,
-        admin_npubs: vec![],
+        admin_npubs: vec![npub(&admin)],
         self_credit_npubs: vec![payer.npub.clone()],
         payment_mode: payment_mode.into(),
         max_request_bytes: 1024 * 1024,
@@ -187,7 +189,7 @@ async fn configured_env(mode: Mode, fund: bool, upstream_port: Option<u16>, paym
     if fund {
         purchased(&pool, payer.account, 2500, "fund").await;
     }
-    Env { base, pool, agent, payer, grant, seen, http: reqwest::Client::new() }
+    Env { admin, base, pool, agent, payer, grant, seen, http: reqwest::Client::new() }
 }
 
 fn now() -> u64 {
@@ -839,4 +841,29 @@ async fn signed_historical_batch_is_exact_and_serialized() {
     assert_eq!(history[0]["kind"],"allocation");
     assert_eq!(history.iter().find(|r| r["delta"]=="-54000000").unwrap()["at"],"2026-12-15T05:26:57.000000Z");
     assert_eq!(ledger::audit(&e.pool).await.unwrap()["ok"],true);
+}
+
+#[tokio::test]
+async fn signed_tariff_install_and_activation_are_separate_admin_actions() {
+    use serde_json::json;
+    let e = env(Mode::Stream, false, None).await;
+    let post = |keys: &nostr::key::Keys, suffix: &str, data: serde_json::Value| {
+        let url = format!("{}/admin/v1/tariffs{suffix}", e.base);
+        let body = data.to_string();
+        let auth = testsign::header(keys, &url, "POST", body.as_bytes(), now());
+        e.http.post(url).header("authorization", auth).header("content-type", "application/json").body(body).send()
+    };
+    let model = "deepseek-v4-1-flash-1214";
+    let tariff = json!({"model": model, "id": "example-1214", "input_pico_per_token": 1200000,
+        "cached_input_pico_per_token": 20000, "output_pico_per_token": 2900000, "max_output_tokens": 8192, "notes": "2x list"});
+    let activate = json!({"model": model, "tariff_id": "example-1214"});
+    assert_eq!(post(&e.payer.keys, "", tariff.clone()).await.unwrap().status(), 403);
+    assert_eq!(post(&e.admin, "", tariff).await.unwrap().status(), 200);
+    assert_eq!(post(&e.payer.keys, "/activate", activate.clone()).await.unwrap().status(), 403);
+    assert!(ambulando_ai::ledger::active_tariff(&e.pool, model).await.unwrap().is_none());
+    assert_eq!(post(&e.admin, "/activate", activate).await.unwrap().status(), 200);
+    let rows = ambulando_ai::ledger::active_tariffs(&e.pool).await.unwrap();
+    let row = rows.iter().find(|row| row["model"] == model).unwrap();
+    assert_eq!(row["id"], "example-1214");
+    assert_eq!(row["minimum"]["pico_usd"], "1282048000000");
 }

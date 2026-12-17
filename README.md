@@ -81,3 +81,19 @@ The tests cover signup and simulated paid-checkout return, returning login, visi
 The six built-in pictures use bounded same-origin `/assets/avatars/preset-1.svg` through `preset-6.svg` routes. The server serves only product-owned SVG markup and accepts only those exact paths for Chief of Staff presets. Exact legacy built-in SVG data URLs normalize to these paths on save; arbitrary SVG data remains rejected. Remote HTTP(S) pictures retain the 500-character limit, and raster data uploads retain the 120,000-character limit. Preset paths stay out of the editable remote URL field when setup reopens.
 
 `bun test ./test/browser.test.ts` exercises all six preset selections through the bundled browser client and actual server validation, reloads each saved image, and checks that the account, paid enrolment and encrypted agent identity survive. `bun test ./test/app.test.ts` covers preset assets, legacy normalization, unknown presets, unsafe URLs and size limits.
+
+## Managed Tinfoil models
+
+Open [Admin → Models](/admin/models) with a Nostr website admin session. The page reads active tariffs from the AI service at the configured `AI_REPORT_URL` origin via `GET /v1/tariffs`. It needs no reporting secret. Writes also require the matching browser extension and membership in the AI service’s `ADMIN_NPUBS`. The website verifies and forwards each human NIP-98 signature and exact body. Never paste a key into the page.
+
+1. Check the exact provider ID, context window, pricing and upstream output controls. The editor only supports IDs with verified bounds in both `src/tariff.ts` and `services/ai/src/usage.rs`. Deploy matching service support before use. An older AI service may store an unsupported tariff but refuse activation.
+2. Enter a unique immutable tariff ID, all three **retail** rates in positive whole pico-USD per token, a positive output cap and a brief ASCII pricing source. Multiply USD per million tokens by 1,000,000 to obtain pico-USD per token. Review and sign installation at `POST /admin/v1/tariffs`. This leaves the active selection unchanged.
+3. Confirm and sign activation separately at `POST /admin/v1/tariffs/activate`. This replaces the model’s active tariff for new requests. Check the refreshed active list. Coordinate with other admins because activation has no compare-and-swap. The page does not change individual agents, provider aliases or client model pickers.
+
+Only active entries can be listed. After an edit, reload or uncertain result, check the active list first. Reinstalling the same ID with identical model, rates and cap confirms the existing tariff without updating notes. Different terms require a new ID. The editor offers no deactivation or arbitrary context override.
+
+### Example for deepseek-v4-1-flash-1214
+
+On 2026-12-17 the [Tinfoil models endpoint](https://inference.tinfoil.sh/v1/models) returned `context_window` 1,048,576 for this exact ID and separately for `deepseek-v4-1-flash`. Each listed USD 0.60 input, 0.01 cached input and 1.45 output per million tokens. Recheck before use. Matching prices alone establish no context bound.
+
+For example, ID `deepseek-v4-1-flash-1214_list-2026-12-17_x2` with notes `2x Tinfoil list 2026-12-17, local output cap 8192` would use 1,200,000 input, 20,000 cached input and 2,900,000 output. With an 8,192-token cap the maximum reservation is USD 1.282048. The cap is local policy. The ledger reserves full context at the higher input rate plus capped output. Unknown IDs and unsafe reservations fail closed. Mismatched usage IDs and unpriced tool costs can leave settlement pending.
